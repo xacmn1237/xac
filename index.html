@@ -46,6 +46,25 @@
   #empty .bigmark img { height:min(120px, 26vw); width:auto; }
   #empty .bigmark .wm { font-size:clamp(34px, 10vw, 46px); }
   #empty .bigmark .tag { font-size:16px; font-weight:700; color:#1d2730; letter-spacing:.04em; margin-top:-2px; }
+  /* recent files */
+  #recentBox { pointer-events:auto; width:min(560px, 94vw); margin-top:10px; }
+  #recentBox .rtitle { font-size:13px; font-weight:700; color:#5d6673; text-align:left; margin:0 4px 6px; }
+  .rrow { display:flex; gap:10px; overflow-x:auto; padding:2px 4px 8px; scroll-snap-type:x mandatory; }
+  .rcard { flex:none; width:128px; background:#fff; border-radius:12px; box-shadow:0 2px 8px rgba(0,0,0,.12); overflow:hidden;
+    cursor:pointer; text-align:left; scroll-snap-align:start; position:relative; border:0; padding:0; font:inherit; color:#1d2730; }
+  .rcard .th { width:100%; height:88px; background:#eef1f3 center/cover no-repeat; display:grid; place-items:center; font-size:30px; }
+  .rcard .nm { font-size:12px; font-weight:700; padding:6px 8px 0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .rcard .dt { font-size:11px; color:#7b8591; padding:2px 8px 8px; }
+  .rcard .x { position:absolute; top:4px; right:4px; width:22px; height:22px; border-radius:50%; background:rgba(0,0,0,.45); color:#fff;
+    font-size:12px; line-height:22px; text-align:center; }
+  #recentPanel { position:fixed; inset:0; background:rgba(20,24,30,.45); display:none; align-items:center; justify-content:center; z-index:20; padding:16px; }
+  #recentPanel.on { display:flex; }
+  #recentPanel .rp { background:#fff; color:#1d2730; border-radius:16px; width:min(520px, 100%); max-height:80vh; display:flex; flex-direction:column; overflow:hidden; }
+  .rphead { display:flex; justify-content:space-between; align-items:center; padding:14px 16px; border-bottom:1px solid #e9ecef; }
+  .rphead button { color:#1d2730; padding:6px 10px; }
+  #recentList { overflow:auto; padding:8px; display:grid; grid-template-columns:repeat(auto-fill, minmax(128px, 1fr)); gap:10px; }
+  #recentList:empty::after { content:'Одоогоор файл алга'; color:#7b8591; font-size:14px; padding:20px; grid-column:1/-1; text-align:center; }
+  .rpnote { font-size:12px; color:#7b8591; padding:10px 16px 14px; text-align:center; }
   #empty .biglogo { width:min(240px, 60vw); height:auto; margin-bottom:6px; }
   #top h1 { font-size:16px; margin:0; font-weight:600; letter-spacing:.2px; }
   #name { color:var(--mute); font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -119,10 +138,13 @@
   <div class="big">SketchUp загвараа нээгээрэй</div>
   <p><b>.skp</b>, .dae, .glb, .gltf, .obj, .stl, .fbx файл дэмжинэ. Бэлтгэл (texture) зураг байвал загвартайгаа хамт сонгоно уу.</p>
   <label class="btn primary" for="file">Файл сонгох</label>
+  <div id="recentBox" style="display:none"><div class="rtitle">🕘 Сүүлд нээсэн</div><div class="rrow" id="recentRow"></div></div>
   <button id="installBtn" style="display:none">📲 Утсандаа суулгах</button>
   <p id="iosHint" style="display:none">iPhone дээр суулгах: Safari-ийн доод талын ⬆️ товч → <b>Add to Home Screen</b></p>
 </div>
 <div id="msg"></div>
+<div id="recentPanel"><div class="rp"><div class="rphead"><b>🕘 Сүүлд нээсэн файлууд</b><button id="rpClose">✕</button></div>
+  <div id="recentList"></div><div class="rpnote">Файлууд зөвхөн энэ утсан дотор хадгалагдана · интернэтгүй үед ч нээгдэнэ</div></div></div>
 <div id="drop"></div>
 <div id="labels"></div>
 <div id="cross"><div class="ring"></div><div class="tag">Гадаргуу</div></div>
@@ -131,6 +153,7 @@
 <div id="hint">Эхний цэг дээр дарна уу</div>
 <div id="bar">
   <label class="btn primary" for="file">Нээх</label>
+  <button id="recentBtn">🕘 Сүүлийн</button>
   <button id="measure">📏 Хэмжих</button>
   <button id="munit">Нэгж: мм</button>
   <button id="mclear">Арилгах</button>
@@ -358,6 +381,7 @@ async function openSkp(file) {
     const size = new THREE.Box3().setFromObject(obj).getSize(new THREE.Vector3());
     if (Math.max(size.x, size.y, size.z) > 100) obj.scale.multiplyScalar(0.001);
     setModel(obj, file.name, 'skp');
+    saveRecent([file], file.name);
   } catch (e) {
     console.error(e);
     msg('Энэ .skp файлыг уншиж чадсангүй (' + (e.message || e).toString().slice(0, 80) + '). SketchUp дээр «3D харагч руу экспорт» товчоор .dae гаргаж нээнэ үү.', 10000);
@@ -402,6 +426,7 @@ async function openFiles(files) {
       obj = await loader.loadAsync(url);
     }
     setModel(obj, main.name, ext);
+    saveRecent(files, main.name);
   } catch (e) {
     console.error(e); msg('Файл уншихад алдаа гарлаа: ' + (e.message || e), 6000);
   }
@@ -1219,6 +1244,101 @@ const DRIVE_KEY = 'AIzaSyAMB_hPIzgkBWDzo8C0s6GqPX7LTWE29BA';
     }
   })();
 })();
+
+// ---------- Recent files: kept on this device (IndexedDB) so they open with one tap, even offline ----------
+const RECENT_MAX = 20, RECENT_MAX_BYTES = 400 * 1048576, RECENT_FILE_MAX = 150 * 1048576;
+let recentDb = null, reopening = false, pendingThumbId = null;
+function idb() {
+  if (recentDb) return recentDb;
+  recentDb = new Promise((res, rej) => {
+    try {
+      const r = indexedDB.open('uzegch-recent', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('files', { keyPath: 'id' });
+      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    } catch (e) { rej(e); }
+  });
+  return recentDb;
+}
+async function store(mode) { return (await idb()).transaction('files', mode).objectStore('files'); }
+const reqP = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+async function recentAll() {
+  try { return (await reqP((await store('readonly')).getAll())).sort((a, b) => b.date - a.date); } catch { return []; }
+}
+async function saveRecent(files, mainName) {
+  if (reopening) { reopening = false; return; }
+  try {
+    const size = files.reduce((t, f) => t + f.size, 0);
+    if (size > RECENT_FILE_MAX) return;
+    const id = mainName + '|' + size;
+    const old = await reqP((await store('readonly')).get(id)).catch(() => null);
+    const rec = { id, name: mainName, size, date: Date.now(), thumb: old && old.thumb || null,
+                  files: files.map(f => ({ name: f.name, type: f.type, blob: f })) };
+    await reqP((await store('readwrite')).put(rec));
+    pendingThumbId = id;
+    try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch {}
+    // keep the list short and the storage small: drop the oldest
+    let all = await recentAll(), total = 0;
+    for (let i = 0; i < all.length; i++) {
+      total += all[i].size;
+      if (i >= RECENT_MAX || total > RECENT_MAX_BYTES) await reqP((await store('readwrite')).delete(all[i].id));
+    }
+    renderRecent();
+  } catch (e) { console.warn('recent not saved', e); }
+}
+// small picture of the model, taken once it is on screen
+function captureThumb() {
+  const id = pendingThumbId; if (!id) return; pendingThumbId = null;
+  try {
+    renderer.render(scene, camera);
+    const src = renderer.domElement, c = document.createElement('canvas'); c.width = 256; c.height = 176;
+    const k = Math.max(c.width / src.width, c.height / src.height), w = src.width * k, h = src.height * k;
+    c.getContext('2d').drawImage(src, (c.width - w) / 2, (c.height - h) / 2, w, h);
+    const thumb = c.toDataURL('image/jpeg', 0.72);
+    (async () => {
+      const os = await store('readwrite'), rec = await reqP(os.get(id));
+      if (rec) { rec.thumb = thumb; await reqP((await store('readwrite')).put(rec)); renderRecent(); }
+    })().catch(() => {});
+  } catch (e) { console.warn('thumb', e); }
+}
+function ago(t) {
+  const m = Math.round((Date.now() - t) / 60000);
+  if (m < 1) return 'дөнгөж сая'; if (m < 60) return m + ' мин өмнө';
+  const h = Math.round(m / 60); if (h < 24) return h + ' цаг өмнө';
+  const d = Math.round(h / 24); if (d < 7) return d + ' өдрийн өмнө';
+  return new Date(t).toLocaleDateString('mn-MN');
+}
+function recentCard(r) {
+  const b = document.createElement('button'); b.className = 'rcard';
+  const th = document.createElement('div'); th.className = 'th';
+  if (r.thumb) th.style.backgroundImage = 'url(' + r.thumb + ')'; else th.textContent = '🧊';
+  const nm = document.createElement('div'); nm.className = 'nm'; nm.textContent = r.name.replace(/\.[^.]+$/, '');
+  const dt = document.createElement('div'); dt.className = 'dt'; dt.textContent = ago(r.date) + ' · ' + (r.size / 1048576).toFixed(1) + ' MB';
+  const x = document.createElement('div'); x.className = 'x'; x.textContent = '✕'; x.title = 'Жагсаалтаас хасах';
+  b.append(th, nm, dt, x);
+  b.onclick = async e => {
+    if (e.target === x) { e.stopPropagation(); try { await reqP((await store('readwrite')).delete(r.id)); } catch {} renderRecent(); return; }
+    $('recentPanel').classList.remove('on');
+    const files = r.files.map(f => new File([f.blob], f.name, { type: f.type || '' }));
+    // move it to the front of the list, keep its picture
+    try { r.date = Date.now(); await reqP((await store('readwrite')).put(r)); } catch {}
+    reopening = true;
+    Promise.resolve(openFiles(files)).finally(() => { reopening = false; });
+  };
+  return b;
+}
+async function renderRecent() {
+  const all = await recentAll();
+  const row = $('recentRow'), list = $('recentList');
+  row.textContent = ''; list.textContent = '';
+  all.slice(0, 8).forEach(r => row.appendChild(recentCard(r)));
+  all.forEach(r => list.appendChild(recentCard(r)));
+  $('recentBox').style.display = all.length ? 'block' : 'none';
+}
+$('recentBtn').onclick = () => { renderRecent(); $('recentPanel').classList.add('on'); };
+$('rpClose').onclick = () => $('recentPanel').classList.remove('on');
+$('recentPanel').onclick = e => { if (e.target === $('recentPanel')) $('recentPanel').classList.remove('on'); };
+renderRecent();
+
 // files sent to the app from another app (Android share) or opened with it (computer)
 if (/[?&]shared=/.test(location.search) && 'caches' in self) (async () => {
   try {
@@ -1248,11 +1368,11 @@ addEventListener('resize', () => {
   renderer.setSize(innerWidth, innerHeight);
   openMats.forEach(m => m.resolution.set(innerWidth, innerHeight));
 });
-renderer.setAnimationLoop(() => { stepDoors(); controls.update(); centerTick(); updateOverlay(); renderer.render(scene, camera); renderLoupe(); });
+renderer.setAnimationLoop(() => { if (pendingThumbId && model) captureThumb(); stepDoors(); controls.update(); centerTick(); updateOverlay(); renderer.render(scene, camera); renderLoupe(); });
 </script>
 <script>
 // ---- app version: shown in the header; a note pops up once after each update ----
-const APP_VERSION = '1.22';
+const APP_VERSION = '1.23';
 document.getElementById('ver').textContent = 'Шинэчлэл ' + APP_VERSION;
 try {
   const prev = localStorage.getItem('appVersion');
