@@ -165,6 +165,7 @@
     </select>
   </label>
   <span class="sep"></span>
+  <button id="dimmode">📐 Дотор хэмжээ</button>
   <button id="openmode">🚪 Нээж хаах</button>
   <button id="doors">Хаалга нуух</button>
   <button id="hidemode">Дарж нуух</button>
@@ -299,7 +300,8 @@ function setModel(obj, name, ext) {
   clearMeasures();
   doorsHidden = false; doorNodes = []; hiddenByTap = []; updateUndo();
   $('doors').classList.remove('on'); $('doors').textContent = 'Хаалга нуух';
-  model = new THREE.Group(); model.add(obj); scene.add(model);
+  model = new THREE.Group();
+  model.userData.fromSkp = ext === 'skp'; model.add(obj); scene.add(model);
   // .dae / .glb already carry real units (meters). OBJ/STL/FBX don't: let the user pick.
   const needsUnit = ['obj','stl','fbx'].includes(ext);
   $('srcwrap').style.display = needsUnit ? 'flex' : 'none';
@@ -669,6 +671,7 @@ $('hidemode').onclick = e => {
   hideMode = !hideMode; e.currentTarget.classList.toggle('on', hideMode);
   if (hideMode && measuring) $('measure').click();
   if (hideMode && openMode) $('openmode').click();
+  if (hideMode && dimMode) $('dimmode').click();
   msg(hideMode ? 'Нуух зүйл дээрээ дарна уу' : '', 2000);
 };
 function hideAt(cx, cy) {
@@ -904,8 +907,70 @@ $('openmode').onclick = e => {
   openMode = !openMode; e.currentTarget.classList.toggle('on', openMode);
   if (openMode && measuring) $('measure').click();
   if (openMode && hideMode) $('hidemode').click();
+  if (openMode && dimMode) $('dimmode').click();
   if (!openMode) highlight(null);
-  msg(openMode ? 'Хаалга, шургуулга дээр дарахад нээгдэнэ · дахин дарахад хаагдана' : '', 2500);
+  if (openMode && model && model.userData.fromSkp && !model.userData.namedDoors)
+    msg('.skp файлд хаалганы онгойх тэмдэг ирдэггүй тул чиглэл нь таамаг. Зөв чиглэлээр харахын тулд SketchUp-ийн хажууд автоматаар гарсан .dae файлыг нээнэ үү.', 8000);
+  else msg(openMode ? 'Хаалга, шургуулга дээр дарахад нээгдэнэ · дахин дарахад хаагдана' : '', 2500);
+};
+
+
+// ---------- 📐 Дотор хэмжээ: tap inside a cabinet → clear heights between shelves and widths between partitions ----------
+let dimMode = false;
+// Along one line through the tapped spot: hit distances below (neg, > 0) and above (pos, > 0) →
+// the air gaps between panels. Gaps under 3 cm are panel thicknesses, not spaces.
+function airIntervals(neg, pos, minGap = 0.03, maxGap = 3) {
+  const c = [...neg.map(d => -d), ...pos].sort((a, b) => a - b);
+  const u = c.filter((v, i) => i === 0 || v - c[i - 1] > 0.0008);        // drop coincident faces
+  const out = [];
+  for (let i = 0; i + 1 < u.length; i++) {
+    const g = u[i + 1] - u[i];
+    if (g >= minGap && g <= maxGap) out.push([u[i], u[i + 1]]);
+  }
+  return out;
+}
+function hitsAlong(root, from, dir) {
+  visRay.set(from, dir); visRay.far = 6;
+  return visHits(visRay.intersectObject(root, true)).filter(h => isSolid(h.object)).map(h => h.distance);
+}
+function addAutoDim(a, b, axis) {
+  const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([a, b]), axisMats[axis]);
+  line.renderOrder = 998; scene.add(line);
+  const label = document.createElement('div'); label.className = 'mlabel'; $('labels').appendChild(label);
+  measures.push({ a, b, line, label, mA: marker(a), mB: marker(b) });
+}
+function autoDims(cx, cy) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  ndc.set(((cx - rect.left) / rect.width) * 2 - 1, -((cy - rect.top) / rect.height) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  const hit = visHits(ray.intersectObject(model, true)).find(h => isSolid(h.object) && h.face);
+  if (!hit) { msg('Шүүгээний дотор дарна уу', 2000); return; }
+  const n = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+  if (n.dot(ray.ray.direction) > 0) n.negate();
+  // only measure inside the tapped cabinet (its top-level group), not to the next cabinet
+  const root = model.children[0] || model;
+  let cab = hit.object;
+  while (cab.parent && cab.parent !== root && cab.parent !== model) cab = cab.parent;
+  if (cab === root || !cab.parent) cab = model;
+  const view = ray.ray.direction;
+  const hk = Math.abs(view.x) > Math.abs(view.z) ? 'z' : 'x';          // across the cabinet front
+  const S = hit.point.clone().addScaledVector(n, 0.03);                 // 3 cm off the tapped surface, inside
+  let made = 0;
+  for (const k of ['y', hk]) {
+    const d = unitAx(k);
+    const ivs = airIntervals(hitsAlong(cab, S, d.clone().negate()), hitsAlong(cab, S, d)).slice(0, 15);
+    for (const [t0, t1] of ivs) addAutoDim(S.clone().addScaledVector(d, t0), S.clone().addScaledVector(d, t1), k);
+    made += ivs.length;
+  }
+  updateLabelsText();
+  msg(made ? made + ' хэмжээ нэмэгдлээ · «Арилгах» товчоор цэвэрлэнэ' : 'Энд хэмжих зай олдсонгүй — нүдний ар тал эсвэл тавиур дээр дарна уу', 2500);
+}
+$('dimmode').onclick = e => {
+  dimMode = !dimMode; e.currentTarget.classList.toggle('on', dimMode);
+  if (dimMode && measuring) $('measure').click();
+  if (dimMode && hideMode) $('hidemode').click();
+  if (dimMode && openMode) $('openmode').click();
+  msg(dimMode ? 'Шүүгээний нүдний ар тал эсвэл тавиур дээр дарахад доторх хэмжээнүүд гарна' : '', 3000);
 };
 
 // ---------- Measuring ----------
@@ -1167,6 +1232,7 @@ const endPointer = e => {
   if (!down || e.type === 'pointercancel') { down = null; return; }
   const tap = Math.hypot(e.clientX - down.x, e.clientY - down.y) < 6 && performance.now() - down.t < 500;
   down = null; if (!tap) return;
+  if (dimMode && model) { autoDims(e.clientX, e.clientY); return; }
   if (openMode && model) { toggleOpenAt(e.clientX, e.clientY); return; }
   if (hideMode && model) { hideAt(e.clientX, e.clientY); return; }
   if (!measuring || e.pointerType === 'touch') return;
@@ -1180,6 +1246,7 @@ $('measure').onclick = e => {
   measuring = !measuring; e.currentTarget.classList.toggle('on', measuring);
   if (measuring && hideMode) $('hidemode').click();
   if (measuring && openMode) $('openmode').click();
+  if (measuring && dimMode) $('dimmode').click();
   if (!measuring) { if (pending) { scene.remove(pending.m); pending = null; } ghost.visible = ghostLine.visible = false; ghostLabel.style.display = 'none'; }
   controls.touches = measuring ? { ONE: null, TWO: THREE.TOUCH.DOLLY_ROTATE } : { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
   setHint();
@@ -1339,6 +1406,28 @@ $('rpClose').onclick = () => $('recentPanel').classList.remove('on');
 $('recentPanel').onclick = e => { if (e.target === $('recentPanel')) $('recentPanel').classList.remove('on'); };
 renderRecent();
 
+// ---------- Inside the Android app: files opened from Viber / Files / Share arrive from the native side ----------
+let nativeSeen = 0;
+window.__ogxNative = async () => {
+  if (!window.OGXNative) return;
+  let d; try { d = JSON.parse(OGXNative.pending()); } catch { return; }
+  if (!d || !d.names || !d.names.length || d.id <= nativeSeen) return;
+  nativeSeen = d.id;
+  msg('Файл нээж байна…', 0);
+  try {
+    const files = await Promise.all(d.names.map(async (n, i) => {
+      const r = await fetch('/__native/' + i + '/' + encodeURIComponent(n), { cache: 'no-store' });
+      if (!r.ok) throw new Error('файл уншигдсангүй');
+      return new File([await r.blob()], n);
+    }));
+    await openFiles(files);
+  } catch (e) { console.error(e); msg('Файл нээж чадсангүй: ' + (e.message || e), 6000); }
+};
+if (window.OGXNative) {
+  document.documentElement.classList.add('in-app');
+  window.__ogxNative();
+}
+
 // files sent to the app from another app (Android share) or opened with it (computer)
 if (/[?&]shared=/.test(location.search) && 'caches' in self) (async () => {
   try {
@@ -1372,7 +1461,7 @@ renderer.setAnimationLoop(() => { if (pendingThumbId && model) captureThumb(); s
 </script>
 <script>
 // ---- app version: shown in the header; a note pops up once after each update ----
-const APP_VERSION = '1.23';
+const APP_VERSION = '1.26';
 document.getElementById('ver').textContent = 'Шинэчлэл ' + APP_VERSION;
 try {
   const prev = localStorage.getItem('appVersion');
@@ -1387,7 +1476,7 @@ try {
 <script>
 (function () {
   const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
-  if (standalone) return;
+  if (standalone || window.OGXNative) return;
   let deferred = null; const btn = document.getElementById('installBtn');
   addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferred = e; btn.style.display = 'flex'; });
   btn.onclick = async () => { if (!deferred) return; deferred.prompt(); await deferred.userChoice; deferred = null; btn.style.display = 'none'; };
