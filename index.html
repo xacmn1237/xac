@@ -165,7 +165,9 @@
     </select>
   </label>
   <span class="sep"></span>
+  <button id="colors">🎨 Өнгө</button>
   <button id="dimmode">📐 Дотор хэмжээ</button>
+  <button id="boxmode">📦 Box хэмжээ</button>
   <button id="openmode">🚪 Нээж хаах</button>
   <button id="doors">Хаалга нуух</button>
   <button id="hidemode">Дарж нуух</button>
@@ -443,6 +445,15 @@ const PALETTES = [
   { name:'Ногоон',     body:0xd0d6c6, edge:0x6b7a5e },
 ];
 let pi = 1, styleCache = null;
+try { if (localStorage.getItem('colorMode') === 'orig') pi = 0; } catch {}
+$('colors').onclick = () => {
+  pi = pi === 0 ? 1 : 0;
+  try { localStorage.setItem('colorMode', pi === 0 ? 'orig' : 'style'); } catch {}
+  highlight(null); applyStyle(); syncColorsBtn();
+  msg(pi === 0 ? 'SketchUp дээрх өнгөөр харуулж байна' : 'Нэг өнгөөр харуулж байна', 1800);
+};
+function syncColorsBtn() { $('colors').classList.toggle('on', pi === 0); }
+syncColorsBtn();
 function resetStyle() { if (styleCache) for (const [m, o] of styleCache.orig) { m.material = o.mat; m.geometry = o.geo; } styleCache = null; }
 const GLASS_RE = /glass|шил|shil|стекл|mirror|толь|transparent|clear/i;
 const EDGE_W = 0.035; // faces narrower than 3.5 cm (board edges) count as edge banding
@@ -486,10 +497,15 @@ const glassMat = new THREE.MeshPhysicalMaterial({ color:0xd6e8ee, roughness:0.05
 function applyStyle() {
   if (!model) return;
   const P = PALETTES[pi];
-  if (!styleCache) { if (pi === 0) return; styleCache = buildStyleCache(); }
+  if (!styleCache) styleCache = buildStyleCache();
   const C = styleCache;
   for (const [m, o] of C.orig) { m.material = o.mat; m.geometry = o.geo; }
-  if (pi === 0) { applyWire(); return; }
+  if (pi === 0) {
+    // textures whose picture didn't come with the file (e.g. a lone .dae) would render black: show the plain colour instead
+    for (const o of C.orig.values()) for (const m of (Array.isArray(o.mat) ? o.mat : [o.mat]))
+      if (m && m.map && !(m.map.image && (m.map.image.width || m.map.image.naturalWidth))) { m.map = null; m.needsUpdate = true; }
+    applyWire(); return;
+  }
   const mk = (col, vc) => new THREE.MeshStandardMaterial({ color:col, roughness:0.85, metalness:0, envMapIntensity:ENV_I, side:THREE.DoubleSide,
     vertexColors:!!vc, polygonOffset:true, polygonOffsetFactor:1, polygonOffsetUnits:1 });
   const body = mk(P.body), edge = mk(P.edge), bodyVC = mk(0xffffff, true);
@@ -672,6 +688,7 @@ $('hidemode').onclick = e => {
   if (hideMode && measuring) $('measure').click();
   if (hideMode && openMode) $('openmode').click();
   if (hideMode && dimMode) $('dimmode').click();
+  if (hideMode && boxMode) $('boxmode').click();
   msg(hideMode ? 'Нуух зүйл дээрээ дарна уу' : '', 2000);
 };
 function hideAt(cx, cy) {
@@ -908,6 +925,7 @@ $('openmode').onclick = e => {
   if (openMode && measuring) $('measure').click();
   if (openMode && hideMode) $('hidemode').click();
   if (openMode && dimMode) $('dimmode').click();
+  if (openMode && boxMode) $('boxmode').click();
   if (!openMode) highlight(null);
   if (openMode && model && model.userData.fromSkp && !model.userData.namedDoors)
     msg('.skp файлд хаалганы онгойх тэмдэг ирдэггүй тул чиглэл нь таамаг. Зөв чиглэлээр харахын тулд SketchUp-ийн хажууд автоматаар гарсан .dae файлыг нээнэ үү.', 8000);
@@ -970,7 +988,49 @@ $('dimmode').onclick = e => {
   if (dimMode && measuring) $('measure').click();
   if (dimMode && hideMode) $('hidemode').click();
   if (dimMode && openMode) $('openmode').click();
+  if (dimMode && boxMode) $('boxmode').click();
   msg(dimMode ? 'Шүүгээний нүдний ар тал эсвэл тавиур дээр дарахад доторх хэмжээнүүд гарна' : '', 3000);
+};
+
+
+// ---------- 📦 Box хэмжээ: outer width and depth of the tapped cabinet (doors / drawers left out) ----------
+let boxMode = false;
+function boxDims(cx, cy) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  ndc.set(((cx - rect.left) / rect.width) * 2 - 1, -((cy - rect.top) / rect.height) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  const hit = visHits(ray.intersectObject(model, true)).find(h => isSolid(h.object));
+  if (!hit) { msg('Шүүгээ дээр дарна уу', 2000); return; }
+  const root = model.children[0] || model;
+  let cab = hit.object;
+  while (cab.parent && cab.parent !== root && cab.parent !== model) cab = cab.parent;
+  if (cab === root || !cab.parent) cab = model;
+  // carcass only: a door that sticks out or stands open must not change the size
+  const isDoorish = m => { for (let p = m; p && p !== cab; p = p.parent)
+    if (p.userData.marksHere || DOOR_RE.test(p.name || '') || DRAWER_RE.test(p.name || '')) return true; return false; };
+  const box = new THREE.Box3();
+  cab.traverse(m => { if (isSolid(m) && isShown(m) && !isDoorish(m)) box.expandByObject(m); });
+  if (box.isEmpty()) cab.traverse(m => { if (isSolid(m) && isShown(m)) box.expandByObject(m); });
+  if (box.isEmpty()) return;
+  const v = ray.ray.direction;
+  const dk = Math.abs(v.x) > Math.abs(v.z) ? 'x' : 'z', wk = dk === 'x' ? 'z' : 'x';   // depth = where we look, width = across
+  const cam = camera.position, c = box.getCenter(new THREE.Vector3());
+  const y = cam.y >= c.y ? box.max.y : box.min.y;                                    // the edge we can see
+  const front = cam[dk] >= c[dk] ? box.max[dk] : box.min[dk];
+  const side = cam[wk] >= c[wk] ? box.max[wk] : box.min[wk];
+  const P = (w, d) => { const q = new THREE.Vector3(); q.y = y; q[wk] = w; q[dk] = d; return q; };
+  addAutoDim(P(box.min[wk], front), P(box.max[wk], front), wk);   // width
+  addAutoDim(P(side, box.min[dk]), P(side, box.max[dk]), dk);     // depth
+  updateLabelsText();
+  msg('Өргөн ' + fmt(box.max[wk] - box.min[wk]) + ' · Гүн ' + fmt(box.max[dk] - box.min[dk]), 3000);
+}
+$('boxmode').onclick = e => {
+  boxMode = !boxMode; e.currentTarget.classList.toggle('on', boxMode);
+  if (boxMode && measuring) $('measure').click();
+  if (boxMode && hideMode) $('hidemode').click();
+  if (boxMode && openMode) $('openmode').click();
+  if (boxMode && dimMode) $('dimmode').click();
+  msg(boxMode ? 'Шүүгээ дээр дарахад өргөн, гүн нь гарна' : '', 2500);
 };
 
 // ---------- Measuring ----------
@@ -1232,6 +1292,7 @@ const endPointer = e => {
   if (!down || e.type === 'pointercancel') { down = null; return; }
   const tap = Math.hypot(e.clientX - down.x, e.clientY - down.y) < 6 && performance.now() - down.t < 500;
   down = null; if (!tap) return;
+  if (boxMode && model) { boxDims(e.clientX, e.clientY); return; }
   if (dimMode && model) { autoDims(e.clientX, e.clientY); return; }
   if (openMode && model) { toggleOpenAt(e.clientX, e.clientY); return; }
   if (hideMode && model) { hideAt(e.clientX, e.clientY); return; }
@@ -1247,6 +1308,7 @@ $('measure').onclick = e => {
   if (measuring && hideMode) $('hidemode').click();
   if (measuring && openMode) $('openmode').click();
   if (measuring && dimMode) $('dimmode').click();
+  if (measuring && boxMode) $('boxmode').click();
   if (!measuring) { if (pending) { scene.remove(pending.m); pending = null; } ghost.visible = ghostLine.visible = false; ghostLabel.style.display = 'none'; }
   controls.touches = measuring ? { ONE: null, TWO: THREE.TOUCH.DOLLY_ROTATE } : { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
   setHint();
@@ -1461,7 +1523,7 @@ renderer.setAnimationLoop(() => { if (pendingThumbId && model) captureThumb(); s
 </script>
 <script>
 // ---- app version: shown in the header; a note pops up once after each update ----
-const APP_VERSION = '1.26';
+const APP_VERSION = '1.28';
 document.getElementById('ver').textContent = 'Шинэчлэл ' + APP_VERSION;
 try {
   const prev = localStorage.getItem('appVersion');
