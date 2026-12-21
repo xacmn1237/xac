@@ -407,7 +407,9 @@ async function openFiles(files) {
   files.forEach(f => urls.set(f.name.toLowerCase(), URL.createObjectURL(f)));
   const manager = new THREE.LoadingManager();
   manager.setURLModifier(u => {
-    if (u.startsWith('blob:') || u.startsWith('data:')) return u;
+    // textures embedded in the .dae (plugin 1.3+) arrive with the file's folder in front: keep only the data: part
+    const di = u.indexOf('data:'); if (di >= 0) return u.slice(di);
+    if (u.startsWith('blob:')) return u;
     const base = decodeURIComponent(u.split(/[\\/]/).pop().split('?')[0]).toLowerCase();
     return urls.get(base) || u;
   });
@@ -937,6 +939,19 @@ $('openmode').onclick = e => {
 let dimMode = false;
 // Along one line through the tapped spot: hit distances below (neg, > 0) and above (pos, > 0) →
 // the air gaps between panels. Gaps under 3 cm are panel thicknesses, not spaces.
+// The cabinet a tapped part belongs to: walking up from the part, the biggest group that is still
+// cabinet-sized. The model's outer groups (a whole kitchen, the whole file) are too big and are skipped.
+const CAB_MAX_W = 2.6, CAB_MAX_H = 2.9;
+function cabinetOf(o) {
+  let best = o;
+  for (let p = o; p && p !== model; p = p.parent) {
+    const b = new THREE.Box3(); p.traverse(m => { if (isSolid(m)) b.expandByObject(m); });
+    if (b.isEmpty()) continue;
+    const sz = b.getSize(new THREE.Vector3());
+    if (Math.max(sz.x, sz.z) <= CAB_MAX_W && sz.y <= CAB_MAX_H) best = p;
+  }
+  return best;
+}
 function airIntervals(neg, pos, minGap = 0.03, maxGap = 3) {
   const c = [...neg.map(d => -d), ...pos].sort((a, b) => a - b);
   const u = c.filter((v, i) => i === 0 || v - c[i - 1] > 0.0008);        // drop coincident faces
@@ -966,10 +981,7 @@ function autoDims(cx, cy) {
   const n = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
   if (n.dot(ray.ray.direction) > 0) n.negate();
   // only measure inside the tapped cabinet (its top-level group), not to the next cabinet
-  const root = model.children[0] || model;
-  let cab = hit.object;
-  while (cab.parent && cab.parent !== root && cab.parent !== model) cab = cab.parent;
-  if (cab === root || !cab.parent) cab = model;
+  const cab = cabinetOf(hit.object);
   const view = ray.ray.direction;
   const hk = Math.abs(view.x) > Math.abs(view.z) ? 'z' : 'x';          // across the cabinet front
   const S = hit.point.clone().addScaledVector(n, 0.03);                 // 3 cm off the tapped surface, inside
@@ -1001,10 +1013,7 @@ function boxDims(cx, cy) {
   ray.setFromCamera(ndc, camera);
   const hit = visHits(ray.intersectObject(model, true)).find(h => isSolid(h.object));
   if (!hit) { msg('Шүүгээ дээр дарна уу', 2000); return; }
-  const root = model.children[0] || model;
-  let cab = hit.object;
-  while (cab.parent && cab.parent !== root && cab.parent !== model) cab = cab.parent;
-  if (cab === root || !cab.parent) cab = model;
+  const cab = cabinetOf(hit.object);
   // carcass only: a door that sticks out or stands open must not change the size
   const isDoorish = m => { for (let p = m; p && p !== cab; p = p.parent)
     if (p.userData.marksHere || DOOR_RE.test(p.name || '') || DRAWER_RE.test(p.name || '')) return true; return false; };
@@ -1523,7 +1532,7 @@ renderer.setAnimationLoop(() => { if (pendingThumbId && model) captureThumb(); s
 </script>
 <script>
 // ---- app version: shown in the header; a note pops up once after each update ----
-const APP_VERSION = '1.28';
+const APP_VERSION = '1.30';
 document.getElementById('ver').textContent = 'Шинэчлэл ' + APP_VERSION;
 try {
   const prev = localStorage.getItem('appVersion');
