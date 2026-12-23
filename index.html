@@ -423,7 +423,7 @@ async function openFiles(files) {
   try {
     let obj;
     if (ext === 'glb' || ext === 'gltf') obj = (await new GLTFLoader(manager).loadAsync(url)).scene;
-    else if (ext === 'dae') obj = (await new ColladaLoader(manager).loadAsync(url)).scene;
+    else if (ext === 'dae') { obj = (await new ColladaLoader(manager).loadAsync(url)).scene; edgeColours(obj, await main.text()); }
     else if (ext === 'fbx') obj = await new FBXLoader(manager).loadAsync(url);
     else if (ext === 'stl') {
       const geo = await new STLLoader(manager).loadAsync(url); geo.computeVertexNormals();
@@ -440,6 +440,23 @@ async function openFiles(files) {
   } catch (e) {
     console.error(e); msg('Файл уншихад алдаа гарлаа: ' + (e.message || e), 6000);
   }
+}
+
+// SketchUp writes a textured material's average colour onto the edges of the same geometry (edge_color…):
+// remember it, so a texture whose picture is missing can still show its real colour.
+function edgeColours(root, xml) {
+  const doc = new DOMParser().parseFromString(xml, 'text/xml'), cols = new Map();
+  for (const m of doc.getElementsByTagName('material')) {
+    if (!/^edge_color/.test(m.getAttribute('name') || '')) continue;
+    const id = m.getElementsByTagName('instance_effect')[0]?.getAttribute('url')?.slice(1);
+    const c = doc.querySelector(`effect[id="${id}"] transparent color`)?.textContent.trim().split(/\s+/).map(Number);
+    if (c && c.length >= 3 && c[0] + c[1] + c[2] > 0) cols.set(m.getAttribute('name'), c);   // black = edges not coloured by material
+  }
+  root.traverse(o => {
+    if (!o.isMesh || !o.parent) return;
+    const c = o.parent.children.filter(l => l.isLineSegments).map(l => cols.get(matsOf(l)[0]?.name)).find(Boolean);
+    if (c) for (const m of matsOf(o)) if (m?.map) m.userData.avg = c;
+  });
 }
 
 // ---------- Uniform colour styles (body one colour, edge banding another, glass kept) ----------
@@ -502,6 +519,7 @@ const glassMat = new THREE.MeshPhysicalMaterial({ color:0xd6e8ee, roughness:0.05
   opacity:0.3, side:THREE.DoubleSide, depthWrite:false });
 function applyStyle() {
   if (!model) return;
+  renderer.toneMappingExposure = pi === 0 ? 1.4 : 0.9;   // real colours look grey at the clay exposure
   const P = PALETTES[pi];
   if (!styleCache) styleCache = buildStyleCache();
   const C = styleCache;
@@ -513,7 +531,7 @@ function applyStyle() {
     const strip = (tries = 0) => {
       if (st && st.l < st.t && tries < 60) { setTimeout(() => strip(tries + 1), 500); return; }
       for (const o of C.orig.values()) for (const m of (Array.isArray(o.mat) ? o.mat : [o.mat]))
-        if (m && m.map && !(m.map.image && (m.map.image.width || m.map.image.naturalWidth))) { m.map = null; m.needsUpdate = true; }
+        if (m && m.map && !(m.map.image && (m.map.image.width || m.map.image.naturalWidth))) { m.map = null; if (m.userData.avg) m.color.setRGB(...m.userData.avg.slice(0, 3), THREE.SRGBColorSpace); m.needsUpdate = true; }
     };
     strip();
     applyWire(); return;
@@ -1542,7 +1560,7 @@ renderer.setAnimationLoop(() => { if (pendingThumbId && model) captureThumb(); s
 </script>
 <script>
 // ---- app version: shown in the header; a note pops up once after each update ----
-const APP_VERSION = '1.31';
+const APP_VERSION = '1.32';
 document.getElementById('ver').textContent = 'Шинэчлэл ' + APP_VERSION;
 try {
   const prev = localStorage.getItem('appVersion');
