@@ -990,9 +990,45 @@ function airIntervals(neg, pos, minGap = 0.03, maxGap = 3) {
   }
   return out;
 }
-function hitsAlong(root, from, dir) {
+function rayHits(roots, from, dir) {
   visRay.set(from, dir); visRay.far = 6;
-  return visHits(visRay.intersectObject(root, true)).filter(h => isSolid(h.object)).map(h => h.distance);
+  return visHits(visRay.intersectObjects(roots, true)).filter(h => isSolid(h.object));
+}
+const hitsAlong = (roots, from, dir) => rayHits(roots, from, dir).map(h => h.distance);
+const boxOf = o => new THREE.Box3().setFromObject(o);
+// What to measure around a part: its cabinet group, or, when every board is a group of its own
+// (no cabinet group in the file), all the parts that touch each other.
+function partsAround(o) {
+  const cab = cabinetOf(o), sz = boxOf(cab).getSize(new THREE.Vector3());
+  if (Math.min(sz.x, sz.y, sz.z) > 0.06) return { roots: [cab], loose: false };
+  const rest = [];
+  model.traverse(m => { if (isSolid(m)) rest.push([m, boxOf(m).expandByScalar(0.0015)]); });
+  const start = rest.findIndex(([m]) => m === o), roots = [], queue = rest.splice(start, 1);
+  while (queue.length) {
+    const [m, b] = queue.pop(); roots.push(m);
+    for (let i = rest.length - 1; i >= 0; i--) if (rest[i][1].intersectsBox(b)) queue.push(...rest.splice(i, 1));
+  }
+  return { roots, loose: true };
+}
+// Walk along the tap ray to the first compartment (boards above, below and on both sides), so a
+// compartment without a back panel can be tapped too. Stops at distance `end`.
+function cellAlong(r, hk, end) {
+  const mb = boxOf(model), e = mb.containsPoint(r.origin) ? r.origin.clone() : r.intersectBox(mb, new THREE.Vector3());
+  if (!e) return null;
+  end = Math.min(end, r.origin.distanceTo(e) + mb.getSize(new THREE.Vector3()).length());
+  const gap = (p, k) => { const d = unitAx(k), a = rayHits([model], p, d)[0]; if (!a) return null;
+    const b = rayHits([model], p, d.negate())[0]; if (!b) return null;
+    const g = a.distance + b.distance; return g >= 0.03 && g <= CAB_MAX_W ? b.object : null; };
+  const cell = t => { const S = r.at(t, new THREE.Vector3()), below = gap(S, 'y'); if (!below) return null;
+    for (const k of [hk, hk === 'x' ? 'z' : 'x']) { const side = gap(S, k); if (side) return { S, hk: k, obj: side }; }
+    return null; };
+  for (let t = r.origin.distanceTo(e) + 0.002; t < end - 0.002; t += 0.04) {
+    const c = cell(t); if (!c) continue;
+    // go up to 15 cm deeper: shelves are often set back from the front
+    for (const dt of [0.15, 0.1, 0.05]) if (t + dt < end - 0.01) { const c2 = cell(t + dt); if (c2 && c2.hk === c.hk) return c2; }
+    return c;
+  }
+  return null;
 }
 function addAutoDim(a, b, axis) {
   const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([a, b]), axisMats[axis]);
@@ -1005,23 +1041,44 @@ function autoDims(cx, cy) {
   ndc.set(((cx - rect.left) / rect.width) * 2 - 1, -((cy - rect.top) / rect.height) * 2 + 1);
   ray.setFromCamera(ndc, camera);
   const hit = visHits(ray.intersectObject(model, true)).find(h => isSolid(h.object) && h.face);
-  if (!hit) { msg('Шүүгээний дотор дарна уу', 2000); return; }
-  const n = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
-  if (n.dot(ray.ray.direction) > 0) n.negate();
-  // only measure inside the tapped cabinet (its top-level group), not to the next cabinet
-  const cab = cabinetOf(hit.object);
   const view = ray.ray.direction;
-  const hk = Math.abs(view.x) > Math.abs(view.z) ? 'z' : 'x';          // across the cabinet front
-  const S = hit.point.clone().addScaledVector(n, 0.03);                 // 3 cm off the tapped surface, inside
+  let hk = Math.abs(view.x) > Math.abs(view.z) ? 'z' : 'x', S, obj;     // across the cabinet front
+  const cell = cellAlong(ray.ray, hk, hit ? hit.distance : Infinity);
+  if (cell) ({ S, hk, obj } = cell);
+  else if (hit) {
+    const n = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+    if (n.dot(view) > 0) n.negate();
+    S = hit.point.clone().addScaledVector(n, 0.03); obj = hit.object;   // 3 cm off the tapped surface, inside
+  } else { msg('Шүүгээний дотор дарна уу', 2000); return; }
+  // only measure inside the tapped cabinet, not to the next one
+  const { roots } = partsAround(obj);
   let made = 0;
   for (const k of ['y', hk]) {
     const d = unitAx(k);
-    const ivs = airIntervals(hitsAlong(cab, S, d.clone().negate()), hitsAlong(cab, S, d)).slice(0, 15);
+    const ivs = airIntervals(hitsAlong(roots, S, d.clone().negate()), hitsAlong(roots, S, d)).slice(0, 15);
     for (const [t0, t1] of ivs) addAutoDim(S.clone().addScaledVector(d, t0), S.clone().addScaledVector(d, t1), k);
     made += ivs.length;
   }
   updateLabelsText();
   msg(made ? made + ' хэмжээ нэмэгдлээ · «Арилгах» товчоор цэвэрлэнэ' : 'Энд хэмжих зай олдсонгүй — нүдний ар тал эсвэл тавиур дээр дарна уу', 2500);
+}
+// One cabinet's box in a file of loose boards: from the tapped compartment walk sideways over its boards
+// until something stands right against a board's back (= the neighbouring cabinet) or nothing follows.
+function looseBox(cell) {
+  const { S, hk } = cell, out = new THREE.Box3();
+  for (const sg of [1, -1]) {
+    const near = b => sg > 0 ? b.min[hk] : -b.max[hk], far = b => sg > 0 ? b.max[hk] : -b.min[hk];
+    const { roots } = partsAround(cell.obj);
+    const bs = [...new Set(rayHits(roots, S, unitAx(hk).multiplyScalar(sg)).map(h => h.object))].map(boxOf).sort((a, b) => near(a) - near(b));
+    let cur = bs[0]; if (!cur) return null;
+    for (const b of bs.slice(1)) {
+      const g = near(b) - far(cur);
+      if (g > CAB_MAX_W || (Math.abs(g) < 0.003 && far(cur) - near(cur) < 0.04)) break;
+      if (far(b) > far(cur)) cur = b;
+    }
+    out.union(cur);
+  }
+  return out;
 }
 $('dimmode').onclick = e => {
   dimMode = !dimMode; e.currentTarget.classList.toggle('on', dimMode);
@@ -1040,17 +1097,19 @@ function boxDims(cx, cy) {
   ndc.set(((cx - rect.left) / rect.width) * 2 - 1, -((cy - rect.top) / rect.height) * 2 + 1);
   ray.setFromCamera(ndc, camera);
   const hit = visHits(ray.intersectObject(model, true)).find(h => isSolid(h.object));
-  if (!hit) { msg('Шүүгээ дээр дарна уу', 2000); return; }
-  const cab = cabinetOf(hit.object);
+  const v = ray.ray.direction;
+  const cell = cellAlong(ray.ray, Math.abs(v.x) > Math.abs(v.z) ? 'z' : 'x', Infinity);
+  if (!hit && !cell) { msg('Шүүгээ дээр дарна уу', 2000); return; }
+  const cab = cabinetOf(hit ? hit.object : cell.obj);
+  const loose = cell && partsAround(hit ? hit.object : cell.obj).loose ? looseBox(cell) : null;
   // carcass only: a door that sticks out or stands open must not change the size
   const isDoorish = m => { for (let p = m; p && p !== cab; p = p.parent)
     if (p.userData.marksHere || DOOR_RE.test(p.name || '') || DRAWER_RE.test(p.name || '')) return true; return false; };
-  const box = new THREE.Box3();
-  cab.traverse(m => { if (isSolid(m) && isShown(m) && !isDoorish(m)) box.expandByObject(m); });
+  const box = loose || new THREE.Box3();
+  if (!loose) cab.traverse(m => { if (isSolid(m) && isShown(m) && !isDoorish(m)) box.expandByObject(m); });
   if (box.isEmpty()) cab.traverse(m => { if (isSolid(m) && isShown(m)) box.expandByObject(m); });
   if (box.isEmpty()) return;
-  const v = ray.ray.direction;
-  const dk = Math.abs(v.x) > Math.abs(v.z) ? 'x' : 'z', wk = dk === 'x' ? 'z' : 'x';   // depth = where we look, width = across
+  const wk = loose ? cell.hk : Math.abs(v.x) > Math.abs(v.z) ? 'z' : 'x', dk = wk === 'x' ? 'z' : 'x';   // depth = where we look, width = across
   const cam = camera.position, c = box.getCenter(new THREE.Vector3());
   const y = cam.y >= c.y ? box.max.y : box.min.y;                                    // the edge we can see
   const front = cam[dk] >= c[dk] ? box.max[dk] : box.min[dk];
@@ -1560,7 +1619,7 @@ renderer.setAnimationLoop(() => { if (pendingThumbId && model) captureThumb(); s
 </script>
 <script>
 // ---- app version: shown in the header; a note pops up once after each update ----
-const APP_VERSION = '1.32';
+const APP_VERSION = '1.33';
 document.getElementById('ver').textContent = 'Шинэчлэл ' + APP_VERSION;
 try {
   const prev = localStorage.getItem('appVersion');
