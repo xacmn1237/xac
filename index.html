@@ -374,6 +374,7 @@ async function skpToGlbHere(buf) {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
 }
 async function openSkp(file) {
+  texState = null;   // GLB textures are already decoded when the model arrives
   msg('SketchUp файл уншиж байна…', 0);
   try {
     let ab;
@@ -406,6 +407,9 @@ async function openFiles(files) {
   const urls = new Map();
   files.forEach(f => urls.set(f.name.toLowerCase(), URL.createObjectURL(f)));
   const manager = new THREE.LoadingManager();
+  const st = texState = { l: 0, t: 0 };
+  manager.onProgress = (u, l, t) => { st.l = l; st.t = t; };
+  manager.onStart = (u, l, t) => { st.l = l; st.t = t; };
   manager.setURLModifier(u => {
     // textures embedded in the .dae (plugin 1.3+) arrive with the file's folder in front: keep only the data: part
     const di = u.indexOf('data:'); if (di >= 0) return u.slice(di);
@@ -446,7 +450,7 @@ const PALETTES = [
   { name:'Саарал',     body:0xc2c7cd, edge:0x4b5664 },
   { name:'Ногоон',     body:0xd0d6c6, edge:0x6b7a5e },
 ];
-let pi = 1, styleCache = null;
+let pi = 1, styleCache = null, texState = null;   // texState: texture loading progress of the current .dae
 try { if (localStorage.getItem('colorMode') === 'orig') pi = 0; } catch {}
 $('colors').onclick = () => {
   pi = pi === 0 ? 1 : 0;
@@ -504,8 +508,14 @@ function applyStyle() {
   for (const [m, o] of C.orig) { m.material = o.mat; m.geometry = o.geo; }
   if (pi === 0) {
     // textures whose picture didn't come with the file (e.g. a lone .dae) would render black: show the plain colour instead
-    for (const o of C.orig.values()) for (const m of (Array.isArray(o.mat) ? o.mat : [o.mat]))
-      if (m && m.map && !(m.map.image && (m.map.image.width || m.map.image.naturalWidth))) { m.map = null; m.needsUpdate = true; }
+    // …but only once every picture has finished loading (the .dae's textures load after the model appears)
+    const st = texState;
+    const strip = (tries = 0) => {
+      if (st && st.l < st.t && tries < 60) { setTimeout(() => strip(tries + 1), 500); return; }
+      for (const o of C.orig.values()) for (const m of (Array.isArray(o.mat) ? o.mat : [o.mat]))
+        if (m && m.map && !(m.map.image && (m.map.image.width || m.map.image.naturalWidth))) { m.map = null; m.needsUpdate = true; }
+    };
+    strip();
     applyWire(); return;
   }
   const mk = (col, vc) => new THREE.MeshStandardMaterial({ color:col, roughness:0.85, metalness:0, envMapIntensity:ENV_I, side:THREE.DoubleSide,
@@ -1532,7 +1542,7 @@ renderer.setAnimationLoop(() => { if (pendingThumbId && model) captureThumb(); s
 </script>
 <script>
 // ---- app version: shown in the header; a note pops up once after each update ----
-const APP_VERSION = '1.30';
+const APP_VERSION = '1.31';
 document.getElementById('ver').textContent = 'Шинэчлэл ' + APP_VERSION;
 try {
   const prev = localStorage.getItem('appVersion');
