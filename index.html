@@ -362,18 +362,98 @@ function applyWire() {
 const OPENSKP_URL = 'https://cdn.jsdelivr.net/npm/openskp@1.3.0/+esm';
 // .skp → GLB conversion runs in a background worker: if the parser struggles with a file
 // (huge allocation, endless loop) the page stays responsive and we can stop it after a timeout.
+// The opening marks are guide lines, which OpenSKP skips in 2021+ files: read them straight from the file (model.dat records
+// 7C15 definition > 8813 > 9113 > 6942 guide: 6842 attributes, 6A42 point, direction, from, to) and work out how each door moves.
+// Gives [[box centre, size], [0, pivot, axis, degrees]] in SketchUp millimetres, like doors.json
+const FFLATE_URL = 'https://cdn.jsdelivr.net/npm/fflate@0.8.2/+esm';
+function skpMoves(scene, file, unzipSync) {
+  const u8 = new Uint8Array(file); let z = 0;
+  while (z < u8.length - 4 && !(u8[z] === 80 && u8[z + 1] === 75 && u8[z + 2] === 3 && u8[z + 3] === 4)) z++;
+  const un = unzipSync(u8.subarray(z), { filter: f => f.name === 'model.dat' }), d = un['model.dat'], v = new DataView(d.buffer, d.byteOffset, d.length);
+  const txt = (a, b) => new TextDecoder().decode(d.subarray(a, b));
+  const kids = (a, b, tag) => { const r = []; for (let p = a; p <= b - 6;) { const n = v.getUint32(p + 2, true), e = p + 6 + n; if (e > b) break;
+    if (v.getUint16(p) === tag) r.push([p + 6, e]); p = e; } return r; };
+  const down = (r, ...tags) => tags.reduce((l, t) => l.flatMap(x => kids(x[0], x[1], t)), [r]);
+  const marks = new Map();   // definition name → guide lines, metres, Y up
+  for (const def of down([0, d.length], 0xF401, 0xF901, 0x7017, 0x7117, 0x7C15)) {
+    const lines = [];
+    for (const g of down(def, 0x8813, 0x9113, 0x6942)) {
+      const at = kids(g[0], g[1], 0x6842)[0], geo = kids(g[0], g[1], 0x6A42)[0];
+      if (!at || !geo || geo[1] - geo[0] < 64 || !txt(...at).includes('door_symbol')) continue;
+      const f = Array.from({ length: 8 }, (_, i) => v.getFloat64(geo[0] + i * 8, true));
+      lines.push([f[6], f[7]].map(t => { const q = [0, 1, 2].map(i => (f[i] + f[i + 3] * t) * 0.0254); return [q[0], q[2], -q[1]]; }));
+    }
+    const nm = kids(def[0], def[1], 0x7E15)[0];
+    if (lines.length > 1 && nm) marks.set(txt(...nm).replace(/\0/g, '').trim(), lines);
+  }
+  const mul = (a, b) => { const r = new Array(16).fill(0); for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) for (let k = 0; k < 4; k++) r[j * 4 + i] += a[k * 4 + i] * b[j * 4 + k]; return r; };
+  const pt = (m, q) => [0, 1, 2].map(i => m[i] * q[0] + m[4 + i] * q[1] + m[8 + i] * q[2] + m[12 + i]);
+  const sub = (a, b) => a.map((x, i) => x - b[i]), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], len = a => Math.hypot(...a);
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const su = (q, k = 1000) => [q[0] * k, -q[2] * k, q[1] * k];
+  const res = new Map(scene.meshResources.map(r => [r.id, r]));
+  const grow = (n, m, b) => { if (n.meshResourceId) for (const p of res.get(n.meshResourceId).primitives) for (let i = 0; i < p.positions.length; i += 3) {
+      const q = pt(m, [p.positions[i], p.positions[i + 1], p.positions[i + 2]]); for (let k = 0; k < 3; k++) { if (q[k] < b[0][k]) b[0][k] = q[k]; if (q[k] > b[1][k]) b[1][k] = q[k]; } }
+    n.children.forEach(c => grow(c, mul(m, c.matrix), b)); return b; };
+  const box = (n, m) => grow(n, m, [[1e9, 1e9, 1e9], [-1e9, -1e9, -1e9]]);
+  const out = [], I = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  const push = (n, m, mv) => { const [a, b] = box(n, m); if (a[0] > b[0]) return;
+    out.push([[...su(a.map((x, i) => (x + b[i]) / 2)), (b[0] - a[0]) * 1000, (b[2] - a[2]) * 1000, (b[1] - a[1]) * 1000], mv]); };
+  const swing = (n, m, ls) => {   // the V's tip is on the hinge edge, the marked face is the front
+    const [a, b] = box(n, I), sz = sub(b, a); if (sz[0] < 0) return null;
+    const pts = ls.flat(), sp = [0, 1, 2].map(k => Math.max(...pts.map(q => q[k])) - Math.min(...pts.map(q => q[k])));
+    const nx = sp.indexOf(Math.min(...sp)); let tip = null, best = 0.005;
+    for (const p of ls[0]) for (const q of ls[1]) { const e = len(sub(p, q)); if (e < best) { best = e; tip = p; } }
+    if (!tip) return null;   // an X: a drawer
+    const [k, side, r] = [0, 1, 2].filter(i => i !== nx).flatMap(i => { const t = (tip[i] - a[i]) / (sz[i] || 1); return [[i, 0, Math.abs(t)], [i, 1, Math.abs(1 - t)]]; }).sort((x, y) => x[2] - y[2])[0];
+    if (r > 0.2) return null;
+    const mid = a.map((x, i) => (x + b[i]) / 2), front = tip[nx] > mid[nx], piv = [...mid], ax = [0, 0, 0], fr = [...mid];
+    piv[k] = side ? b[k] : a[k]; piv[nx] = front ? a[nx] : b[nx]; ax[3 - k - nx] = 1; fr[nx] += front ? 1 : -1;
+    const o = pt(m, [0, 0, 0]), dir = q => { const w = sub(pt(m, q), o), l = len(w); return w.map(x => x / l); };
+    const p = pt(m, piv), c = pt(m, mid), aw = dir(ax), nw = sub(pt(m, fr), c);
+    return [0, ...su(p), ...su(aw, 1), dot(cross(aw, sub(c, p)), nw) > 0 ? 90 : -90];
+  };
+  const find = (n, m, deep) => { const l = marks.get(n.definitionName); if (l) return swing(n, m, l);
+    if (deep) for (const c of n.children) { const r = find(c, mul(m, c.matrix), deep - 1); if (r) return r; } return null; };
+  const walk = (n, pm) => {
+    const m = mul(pm, n.matrix), at = (n.attributeDictionaries || {}).PanelTools || {};
+    const plan = 'door_open_tr' in at && (String(at.door_open_plan).match(/-?\d+(\.\d+)?(e[-+]?\d+)?/gi) || []).map(Number);
+    if (plan && plan.length >= 4) {   // saved open: a tap closes it. The plan is in the parent's inches
+      const q = i => [plan[i] * 0.0254, plan[i + 2] * 0.0254, -plan[i + 1] * 0.0254], o = pt(pm, [0, 0, 0]);
+      if (plan[0] === 1) push(n, m, [1, ...su(sub(o, pt(pm, q(1))))]);
+      else { const a = sub(pt(pm, q(4)), o), l = len(a), det = dot(cross(pm.slice(0, 3), pm.slice(4, 7)), pm.slice(8, 11));
+        push(n, m, [0, ...su(pt(pm, q(1))), ...su(a.map(x => x / l), 1), -plan[7] * 180 / Math.PI * Math.sign(det)]); }
+      return;
+    }
+    if (/^Шургуулга \(/.test(n.name)) return;   // slides out whole, whatever is drawn on its front
+    const mv = find(n, m, /^(Хаалга|Шилэн хаалга)/.test(n.name) ? 3 : 0);
+    if (mv) { push(n, m, mv); return; }
+    n.children.forEach(c => walk(c, m));
+  };
+  scene.sceneHierarchy.children.forEach(c => walk(c, scene.sceneHierarchy.matrix || I));
+  return out;
+}
+async function skpConvert(api, buf) {
+  try {
+    const sc = api.buildInstancedScene(buf), glb = api.toInstancedGLB(sc, { textures: true });
+    let moves = [];
+    try { moves = skpMoves(sc, buf, (await import(FFLATE_URL)).unzipSync); } catch (e) { console.warn('opening marks not read', e); }
+    return { glb, moves };
+  } catch (err) { return { glb: api.toGLB(api.buildScene(buf)), moves: [] }; }
+}
 const SKP_WORKER_SRC = `
+const FFLATE_URL = '${FFLATE_URL}';
+${skpMoves}
+${skpConvert}
 self.onmessage = async (e) => {
   try {
     const mod = await import('${OPENSKP_URL}');
     const api = (mod.parseSkp || mod.buildScene) ? mod : (mod.default || mod);
     const buf = e.data;
-    let glb;
-    try { glb = api.toInstancedGLB(api.buildInstancedScene(buf), { textures: true }); }
-    catch (err) { glb = api.toGLB(api.buildScene(buf)); }
+    const { glb, moves } = await skpConvert(api, buf);
     const bytes = glb instanceof Uint8Array ? glb : new Uint8Array(glb);
     const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-    self.postMessage({ ok: true, ab }, [ab]);
+    self.postMessage({ ok: true, ab, moves }, [ab]);
   } catch (err) { self.postMessage({ ok: false, error: String((err && err.message) || err) }); }
 };`;
 function skpToGlbInWorker(buf, timeoutMs = 90000) {
@@ -382,7 +462,7 @@ function skpToGlbInWorker(buf, timeoutMs = 90000) {
     try { w = new Worker(URL.createObjectURL(new Blob([SKP_WORKER_SRC], { type: 'text/javascript' })), { type: 'module' }); }
     catch (e) { reject(Object.assign(new Error('no-worker'), { noWorker: true })); return; }
     const t = setTimeout(() => { w.terminate(); reject(new Error('хэт удаан байна')); }, timeoutMs);
-    w.onmessage = e => { clearTimeout(t); w.terminate(); e.data.ok ? resolve(e.data.ab) : reject(new Error(e.data.error)); };
+    w.onmessage = e => { clearTimeout(t); w.terminate(); e.data.ok ? resolve(e.data) : reject(new Error(e.data.error)); };
     w.onerror = e => { clearTimeout(t); w.terminate(); reject(new Error(e.message || 'санах ой хүрэлцсэнгүй')); };
     w.postMessage(buf, [buf]);
   });
@@ -390,25 +470,24 @@ function skpToGlbInWorker(buf, timeoutMs = 90000) {
 async function skpToGlbHere(buf) {
   const mod = await import(OPENSKP_URL);
   const api = (mod.parseSkp || mod.buildScene) ? mod : (mod.default || mod);
-  let glb;
-  try { glb = api.toInstancedGLB(api.buildInstancedScene(buf), { textures: true }); }
-  catch (e) { glb = api.toGLB(api.buildScene(buf)); }
+  const { glb, moves } = await skpConvert(api, buf);
   const bytes = glb instanceof Uint8Array ? glb : new Uint8Array(glb);
-  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  return { ab: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), moves };
 }
 async function openSkp(file) {
   texState = null;   // GLB textures are already decoded when the model arrives
   msg('SketchUp файл уншиж байна…', 0);
   try {
-    let ab;
-    try { ab = await skpToGlbInWorker(await file.arrayBuffer()); }
-    catch (e) { if (!e.noWorker) throw e; ab = await skpToGlbHere(await file.arrayBuffer()); }
-    const gltf = await new GLTFLoader().parseAsync(ab, '');
+    let got;
+    try { got = await skpToGlbInWorker(await file.arrayBuffer()); }
+    catch (e) { if (!e.noWorker) throw e; got = await skpToGlbHere(await file.arrayBuffer()); }
+    const gltf = await new GLTFLoader().parseAsync(got.ab, '');
     const obj = gltf.scene;
     // glTF should be in metres; if the model is clearly in millimetres, convert
     const size = new THREE.Box3().setFromObject(obj).getSize(new THREE.Vector3());
     if (Math.max(size.x, size.y, size.z) > 100) obj.scale.multiplyScalar(0.001);
     setModel(obj, file.name, 'skp');
+    if (!model.userData.moves.length) model.userData.moves = got.moves;   // not sent from SketchUp: from the file's own marks
     saveRecent(nextDoors ? [file, nextDoorsFile] : [file], file.name);
   } catch (e) {
     console.error(e);
@@ -1014,9 +1093,10 @@ $('openmode').onclick = e => {
   if (openMode && dimMode) $('dimmode').click();
   if (openMode && boxMode) $('boxmode').click();
   if (!openMode) highlight(null);
+  if (openMode && model && model.userData.moves.length) msg('✓ ' + model.userData.moves.length + ' хаалга, шургуулга SketchUp дээрх тэмдгийнхээ дагуу онгойно', 4000);
   if (openMode && model && model.userData.fromSkp && !model.userData.moves.length)
     msg('.skp файлд хаалганы онгойх тэмдэг ирдэггүй тул чиглэл нь таамаг. Зөв чиглэлээр харах бол SketchUp-ийн «Утсанд илгээх»-ээр (шинэ хувилбар) дахин илгээнэ үү.', 8000);
-  else msg(openMode ? 'Хаалга, шургуулга дээр дарахад нээгдэнэ · дахин дарахад хаагдана' : '', 2500);
+  else if (!openMode || !model?.userData.moves.length) msg(openMode ? 'Хаалга, шургуулга дээр дарахад нээгдэнэ · дахин дарахад хаагдана' : '', 2500);
 };
 
 
@@ -1876,7 +1956,7 @@ renderer.setAnimationLoop(() => { if (pendingThumbId && model) captureThumb(); s
 </script>
 <script>
 // ---- app version: shown in the header; a note pops up once after each update ----
-const APP_VERSION = '1.38';
+const APP_VERSION = '1.39';
 document.getElementById('ver').textContent = 'Шинэчлэл ' + APP_VERSION;
 try {
   const prev = localStorage.getItem('appVersion');
