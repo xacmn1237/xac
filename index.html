@@ -418,14 +418,19 @@ function skpMoves(scene, file, unzipSync) {
   const walk = (n, pm) => {
     const m = mul(pm, n.matrix), at = (n.attributeDictionaries || {}).PanelTools || {};
     const plan = 'door_open_tr' in at && (String(at.door_open_plan).match(/-?\d+(\.\d+)?(e[-+]?\d+)?/gi) || []).map(Number);
-    if (plan && plan.length >= 4) {   // saved open: a tap closes it. The plan is in the parent's inches
+    const tr0 = plan && plan[0] === 1 && (String(at.door_open_tr).match(/-?\d+(\.\d+)?(e[-+]?\d+)?/gi) || []).map(Number);
+    const slid = v => v.reduce((s, x, i) => s + x * (n.matrix[12 + i] - [tr0[12], tr0[14], -tr0[13]][i] * 0.0254), 0) > dot(v, v) / 2;   // a copy of an open drawer keeps its marks
+    if (plan && plan.length >= 4 && !(tr0 && tr0.length === 16 && !slid([plan[1] * 0.0254, plan[3] * 0.0254, -plan[2] * 0.0254]))) {   // saved open: a tap closes it. The plan is in the parent's inches
       const q = i => [plan[i] * 0.0254, plan[i + 2] * 0.0254, -plan[i + 1] * 0.0254], o = pt(pm, [0, 0, 0]);
       if (plan[0] === 1) push(n, m, [1, ...su(sub(o, pt(pm, q(1))))]);
       else { const a = sub(pt(pm, q(4)), o), l = len(a), det = dot(cross(pm.slice(0, 3), pm.slice(4, 7)), pm.slice(8, 11));
         push(n, m, [0, ...su(pt(pm, q(1))), ...su(a.map(x => x / l), 1), -plan[7] * 180 / Math.PI * Math.sign(det)]); }
       return;
     }
-    if (/^Шургуулга \(/.test(n.name)) return;   // slides out whole, whatever is drawn on its front
+    if (/^Шургуулга \(/.test(n.name) && !/ (зүүн|баруун|урд|хойд|доод)$/.test(n.name)) {   // slides out whole to its own front, whatever is drawn on it
+      const [a, b] = box(n, I); if (a[2] < b[2]) push(n, m, [1, ...su(sub(pt(m, [0, 0, b[2] - a[2] < 0.1 ? 0.35 : (b[2] - a[2]) * 0.7]), pt(m, [0, 0, 0])))]);
+      return;
+    }
     const mv = find(n, m, /^(Хаалга|Шилэн хаалга)/.test(n.name) ? 3 : 0);
     if (mv) { push(n, m, mv); return; }
     n.children.forEach(c => walk(c, m));
@@ -1956,7 +1961,7 @@ renderer.setAnimationLoop(() => { if (pendingThumbId && model) captureThumb(); s
 </script>
 <script>
 // ---- app version: shown in the header; a note pops up once after each update ----
-const APP_VERSION = '1.39';
+const APP_VERSION = '1.40';
 document.getElementById('ver').textContent = 'Шинэчлэл ' + APP_VERSION;
 try {
   const prev = localStorage.getItem('appVersion');
