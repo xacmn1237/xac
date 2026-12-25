@@ -118,6 +118,7 @@
     border-left:6px solid #ff6a00; border-radius:12px; padding:9px 10px 9px 12px; box-shadow:0 6px 24px rgba(0,0,0,.25); display:none; align-items:center; gap:12px; z-index:6; }
   #focus b { display:block; font-size:16px; line-height:1.2; } #focus span { font-size:14px; }
   #focus button { background:#eef1f4; color:#1d2730; flex:none; }
+  #focus #fNext { background:#e8833a; color:#fff; } body.scanning #fNext { display:none; }
   #scan { position:fixed; left:10px; bottom:150px; width:min(46vw,210px); background:#fff; color:#1d2730; border-radius:14px; padding:8px;
     box-shadow:0 6px 24px rgba(0,0,0,.35); display:none; z-index:7; }
   #scan video { width:100%; aspect-ratio:4/3; object-fit:cover; border-radius:9px; background:#222; display:block; border:3px solid #cfd6de; }
@@ -163,7 +164,7 @@
 <div id="cross"><div class="ring"></div><div class="tag">Гадаргуу</div></div>
 <button id="placeBtn">＋ Цэг тавих</button>
 <div id="loupe"><div class="ring"></div><div class="tag"></div></div>
-<div id="focus"><div><b id="fName"></b><span id="fInfo"></span></div><button id="fMode">Бүтнээр</button></div>
+<div id="focus"><div><b id="fName"></b><span id="fInfo"></span></div><button id="fMode">Бүтнээр</button><button id="fNext">📷 Дараагийн</button></div>
 <div id="scan"><video id="scanV" playsinline muted></video><button class="x" id="scanX" aria-label="Хаах">✕</button>
   <div class="st" id="scanS" role="status"></div>
   <form id="scanF"><input id="scanN" type="text" inputmode="numeric" aria-label="Стикерийн дугаар" placeholder="№ бичих"><button>Хайх</button></form></div>
@@ -315,6 +316,8 @@ function frame() {
   scene.add(grid);
 }
 
+// doors.json: [[centre x,y,z, size x,y,z], [0, pivot, axis, degrees] | [1, shift]] in SketchUp millimetres, Z up
+let nextDoors = null, nextDoorsFile = null;
 function setModel(obj, name, ext) {
   if (model) scene.remove(model);
   clearFocus();
@@ -323,6 +326,7 @@ function setModel(obj, name, ext) {
   $('doors').classList.remove('on'); $('doors').textContent = 'Хаалга нуух';
   model = new THREE.Group();
   model.userData.fromSkp = ext === 'skp'; model.add(obj); scene.add(model);
+  model.userData.moves = ext === 'skp' && nextDoors || [];
   // .dae / .glb already carry real units (meters). OBJ/STL/FBX don't: let the user pick.
   const needsUnit = ['obj','stl','fbx'].includes(ext);
   $('srcwrap').style.display = needsUnit ? 'flex' : 'none';
@@ -405,7 +409,7 @@ async function openSkp(file) {
     const size = new THREE.Box3().setFromObject(obj).getSize(new THREE.Vector3());
     if (Math.max(size.x, size.y, size.z) > 100) obj.scale.multiplyScalar(0.001);
     setModel(obj, file.name, 'skp');
-    saveRecent([file], file.name);
+    saveRecent(nextDoors ? [file, nextDoorsFile] : [file], file.name);
   } catch (e) {
     console.error(e);
     msg('Энэ .skp файлыг уншиж чадсангүй (' + (e.message || e).toString().slice(0, 80) + '). SketchUp дээр «3D харагч руу экспорт» товчоор .dae гаргаж нээнэ үү.', 10000);
@@ -414,7 +418,9 @@ async function openSkp(file) {
 
 async function openFiles(files) {
   files = [...files]; if (!files.length) return;
-  curDrive = null; curPanels = [];
+  curDrive = null; curPanels = []; nextDoors = null;
+  const dj = files.find(f => f.name === 'doors.json');   // how each door opens, sent along with the model
+  if (dj) { try { nextDoors = JSON.parse(await dj.text()); } catch {} nextDoors && (nextDoorsFile = dj); }
   const exts = ['glb','gltf','dae','obj','stl','fbx'];
   const main = files.find(f => exts.includes(f.name.split('.').pop().toLowerCase()));
   if (!main) {
@@ -787,6 +793,9 @@ function partAt(cx, cy) {
   // models that name their parts (Хаалга, Шилэн_хаалга, Шургуулга…) or carry opening marks:
   // only those parts open. Walk up from what was tapped; the moving part is the outermost of the
   // first unbroken run of door/drawer-named groups (drawer front → whole drawer, glass → glass door).
+  let sent = null;   // the outermost group with the door's box: every material and the handle move together
+  for (let p = hit.object; p && p !== model; p = p.parent) if (sentMove(p)) sent = p;
+  if (sent) return { o: sent, point: hit.point };
   if (model.userData.namedDoors) {
     const isPart = p => (p.userData.marksHere && isPanel(p)) || ((DOOR_RE.test(p.name || '') || DRAWER_RE.test(p.name || '')) && !p.isMesh);
     let pick = null;
@@ -804,8 +813,36 @@ function partAt(cx, cy) {
 const AX = ['x', 'y', 'z'];
 const DRAWER_RE = /drawer|shurguulga|шургуулга|ящик|schublade|tiroir|cajon/i;
 const unitAx = k => new THREE.Vector3(k === 'x' ? 1 : 0, k === 'y' ? 1 : 0, k === 'z' ? 1 : 0);
+// the movement SketchUp sent for this part, matched by its box; looked up once, while the part is still closed
+const suVec = (a, k = 0.001) => new THREE.Vector3(a[0], a[2], -a[1]).multiplyScalar(k);
+function sentMove(o) {
+  if (o.userData.move !== undefined) return o.userData.move;
+  const list = model.userData.moves; let best = null;
+  if (list.length) {
+    const inv = model.matrixWorld.clone().invert(), box = new THREE.Box3(), v = new THREE.Vector3(), m4 = new THREE.Matrix4();
+    o.updateWorldMatrix(true, true);
+    o.traverse(m => { if (!isSolid(m)) return; const pos = m.geometry.attributes.position; m4.multiplyMatrices(inv, m.matrixWorld);
+      for (let i = 0; i < pos.count; i++) box.expandByPoint(v.fromBufferAttribute(pos, i).applyMatrix4(m4)); });
+    if (!box.isEmpty()) {
+      const c = box.getCenter(new THREE.Vector3()), s = box.getSize(new THREE.Vector3());
+      for (const [b, mv] of list) {
+        const e = suVec(b).distanceTo(c) + Math.hypot(b[3] / 1000 - s.x, b[5] / 1000 - s.y, b[4] / 1000 - s.z);
+        if (e < 0.02 && (!best || e < best.e)) best = { e, mv };
+      }
+    }
+  }
+  return (o.userData.move = best && best.mv);
+}
 function doorInfo(o, P) {
   o.updateMatrixWorld(true); o.updateMatrix();
+  const mv = sentMove(o);
+  if (mv) {
+    const toP = o.parent.matrixWorld.clone().invert().multiply(model.matrixWorld), base = o.matrix.clone();   // model → the part's parent
+    const at = v => v.applyMatrix4(toP), zero = at(new THREE.Vector3());
+    if (mv[0] === 1) return { o, kind: 'slide', vL: at(suVec(mv.slice(1))).sub(zero), base, t: 0, from: 0, target: 0 };
+    return { o, kind: 'swing', pivotL: at(suVec(mv.slice(1, 4))), axisL: at(suVec(mv.slice(4, 7), 1)).sub(zero).normalize(),
+      angle: THREE.MathUtils.degToRad(mv[7]) * (toP.determinant() < 0 ? -1 : 1), base, t: 0, from: 0, target: 0 };
+  }
   const box = new THREE.Box3();
   o.traverse(c => { if (isSolid(c)) box.expandByObject(c); });
   if (box.isEmpty()) return null;
@@ -977,8 +1014,8 @@ $('openmode').onclick = e => {
   if (openMode && dimMode) $('dimmode').click();
   if (openMode && boxMode) $('boxmode').click();
   if (!openMode) highlight(null);
-  if (openMode && model && model.userData.fromSkp && !model.userData.namedDoors)
-    msg('.skp файлд хаалганы онгойх тэмдэг ирдэггүй тул чиглэл нь таамаг. Зөв чиглэлээр харахын тулд SketchUp-ийн хажууд автоматаар гарсан .dae файлыг нээнэ үү.', 8000);
+  if (openMode && model && model.userData.fromSkp && !model.userData.moves.length)
+    msg('.skp файлд хаалганы онгойх тэмдэг ирдэггүй тул чиглэл нь таамаг. Зөв чиглэлээр харах бол SketchUp-ийн «Утсанд илгээх»-ээр (шинэ хувилбар) дахин илгээнэ үү.', 8000);
   else msg(openMode ? 'Хаалга, шургуулга дээр дарахад нээгдэнэ · дахин дарахад хаагдана' : '', 2500);
 };
 
@@ -1594,9 +1631,10 @@ async function openDrive(q) {
       got = { file: new File([await driveFile('https://www.googleapis.com/drive/v3/files/' + id, info)], name), panels: [] };
     }
     const was = model;
-    await openFiles([got.file]);
+    const mv = got.panels.filter(p => p[1] === '#door').map(p => [p[2], p[3]]);
+    await openFiles(mv.length ? [got.file, new File([JSON.stringify(mv)], 'doors.json')] : [got.file]);
     if (model === was) return;   // the reason is already on screen
-    curDrive = id; curPanels = got.panels;
+    curDrive = id; curPanels = got.panels.filter(p => p[1] !== '#door');
     focusPanel(q);
   } catch (e) {
     console.error(e);
@@ -1610,7 +1648,7 @@ let scanStream = null, scanBusy = false, scanLast = '', scanAt = 0;
 const scanSay = (t, hit) => { $('scanS').textContent = t; $('scan').classList.toggle('hit', !!hit); };
 function scanStop() {
   scanView(false);
-  $('scan').style.display = 'none'; $('scanBtn').classList.remove('on'); $('scanV').srcObject = null;
+  $('scan').style.display = 'none'; document.body.classList.remove('scanning'); $('scanBtn').classList.remove('on'); $('scanV').srcObject = null;
   if (scanStream) scanStream.getTracks().forEach(t => t.stop()); scanStream = null;
 }
 async function qrReader() {   // the phone's own reader where there is one (Android Chrome), else jsQR (iPhone)
@@ -1625,7 +1663,7 @@ async function qrReader() {   // the phone's own reader where there is one (Andr
 const scanView = on => on ? camera.setViewOffset(innerWidth, innerHeight, 0, innerHeight * 0.17, innerWidth, innerHeight) : camera.clearViewOffset();
 addEventListener('resize', () => scanView($('scan').style.display === 'block'));
 async function scanStart() {
-  $('scan').style.display = 'block'; scanView(true); $('scanBtn').classList.add('on'); scanLast = ''; scanSay('Камер нээж байна…');
+  $('scan').style.display = 'block'; scanView(true); document.body.classList.add('scanning'); $('scanBtn').classList.add('on'); scanLast = ''; scanSay('Камер нээж байна…');
   try {
     const st = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 960 } } });
     if ($('scan').style.display === 'none' || scanStream) { st.getTracks().forEach(t => t.stop()); return; }   // closed (or opened twice) while the phone was asking
@@ -1656,6 +1694,7 @@ async function showLabel(q) {
 }
 $('scanBtn').onclick = () => $('scan').style.display === 'block' ? scanStop() : scanStart();
 $('scanX').onclick = scanStop;
+$('fNext').onclick = scanStart;
 $('scanF').onsubmit = e => {
   e.preventDefault(); const n = +($('scanN').value.match(/\d+/) || [])[0], p = curPanels.find(x => x[0] === n);
   if (!curPanels.length) { scanSay('Энэ загварт дугаарын жагсаалт алга. SketchUp-аас стикертэй нь хамт илгээнэ үү.'); return; }
@@ -1812,8 +1851,13 @@ if (/[?&]shared=/.test(location.search) && 'caches' in self) (async () => {
     if (files.length) openFiles(files); else msg('Хуваалцсан файл олдсонгүй', 3000);
   } catch (e) { console.error(e); }
 })();
+let launched = false;
 if ('launchQueue' in self) launchQueue.setConsumer(async p => {
-  if (!p.files || !p.files.length) return;
+  if (!p.files || !p.files.length) {   // installed app already open and a label was read with the phone's camera: same window, no reload
+    const u = p.targetURL && new URL(p.targetURL), first = !launched; launched = true;
+    if (u && u.searchParams.get('d') && !(first && u.href === location.href)) showLabel(u.searchParams);
+    return;
+  }
   openFiles(await Promise.all(p.files.map(h => h.getFile())));
 });
 $('file').addEventListener('change', e => { openFiles(e.target.files); e.target.value = ''; });
@@ -1832,7 +1876,7 @@ renderer.setAnimationLoop(() => { if (pendingThumbId && model) captureThumb(); s
 </script>
 <script>
 // ---- app version: shown in the header; a note pops up once after each update ----
-const APP_VERSION = '1.36';
+const APP_VERSION = '1.38';
 document.getElementById('ver').textContent = 'Шинэчлэл ' + APP_VERSION;
 try {
   const prev = localStorage.getItem('appVersion');
