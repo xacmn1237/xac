@@ -114,6 +114,19 @@
   .mlabel { position:absolute; transform:translate(-50%,-130%); background:var(--acc); color:#1a0f05; font-size:13px;
     font-weight:700; padding:4px 8px; border-radius:7px; white-space:nowrap; box-shadow:0 2px 8px rgba(0,0,0,.4); }
   .mlabel small { font-weight:500; opacity:.75; margin-left:4px; }
+  #focus { position:fixed; top:60px; left:50%; transform:translateX(-50%); width:max-content; max-width:calc(100vw - 24px); background:#fff; color:#1d2730;
+    border-left:6px solid #ff6a00; border-radius:12px; padding:9px 10px 9px 12px; box-shadow:0 6px 24px rgba(0,0,0,.25); display:none; align-items:center; gap:12px; z-index:6; }
+  #focus b { display:block; font-size:16px; line-height:1.2; } #focus span { font-size:14px; }
+  #focus button { background:#eef1f4; color:#1d2730; flex:none; }
+  #scan { position:fixed; left:10px; bottom:150px; width:min(46vw,210px); background:#fff; color:#1d2730; border-radius:14px; padding:8px;
+    box-shadow:0 6px 24px rgba(0,0,0,.35); display:none; z-index:7; }
+  #scan video { width:100%; aspect-ratio:4/3; object-fit:cover; border-radius:9px; background:#222; display:block; border:3px solid #cfd6de; }
+  #scan.hit video { border-color:#2f9e44; }
+  #scan .st { font-size:12px; margin:6px 2px; min-height:16px; }
+  #scan form { display:flex; gap:6px; margin:0; }
+  #scan input { flex:1; min-width:0; border:1px solid #cfd6de; border-radius:8px; padding:8px; font:inherit; font-size:16px; background:#fff; color:#1d2730; }
+  #scan button { color:#1d2730; background:#eef1f4; padding:8px 11px; }
+  #scan .x { position:absolute; right:14px; top:14px; border-radius:50%; width:34px; height:34px; padding:0; justify-content:center; background:rgba(255,255,255,.92); }
   #hint { position:fixed; top:56px; left:50%; transform:translateX(-50%); background:var(--panel); padding:8px 12px;
     border-radius:10px; font-size:13px; color:var(--mute); display:none; white-space:nowrap; }
   select { background:#2a3039; color:var(--fg); border:0; border-radius:8px; padding:8px; font:inherit; font-size:13px; }
@@ -150,10 +163,15 @@
 <div id="cross"><div class="ring"></div><div class="tag">Гадаргуу</div></div>
 <button id="placeBtn">＋ Цэг тавих</button>
 <div id="loupe"><div class="ring"></div><div class="tag"></div></div>
+<div id="focus"><div><b id="fName"></b><span id="fInfo"></span></div><button id="fMode">Бүтнээр</button></div>
+<div id="scan"><video id="scanV" playsinline muted></video><button class="x" id="scanX" aria-label="Хаах">✕</button>
+  <div class="st" id="scanS" role="status"></div>
+  <form id="scanF"><input id="scanN" type="text" inputmode="numeric" aria-label="Стикерийн дугаар" placeholder="№ бичих"><button>Хайх</button></form></div>
 <div id="hint">Эхний цэг дээр дарна уу</div>
 <div id="bar">
   <label class="btn primary" for="file">Нээх</label>
   <button id="recentBtn">🕘 Сүүлийн</button>
+  <button id="scanBtn">📷 Стикер</button>
   <button id="measure">📏 Хэмжих</button>
   <button id="munit">Нэгж: мм</button>
   <button id="mclear">Арилгах</button>
@@ -299,6 +317,7 @@ function frame() {
 
 function setModel(obj, name, ext) {
   if (model) scene.remove(model);
+  clearFocus();
   clearMeasures();
   doorsHidden = false; doorNodes = []; hiddenByTap = []; updateUndo();
   $('doors').classList.remove('on'); $('doors').textContent = 'Хаалга нуух';
@@ -395,6 +414,7 @@ async function openSkp(file) {
 
 async function openFiles(files) {
   files = [...files]; if (!files.length) return;
+  curDrive = null; curPanels = [];
   const exts = ['glb','gltf','dae','obj','stl','fbx'];
   const main = files.find(f => exts.includes(f.name.split('.').pop().toLowerCase()));
   if (!main) {
@@ -534,7 +554,7 @@ function applyStyle() {
         if (m && m.map && !(m.map.image && (m.map.image.width || m.map.image.naturalWidth))) { m.map = null; if (m.userData.avg) m.color.setRGB(...m.userData.avg.slice(0, 3), THREE.SRGBColorSpace); m.needsUpdate = true; }
     };
     strip();
-    applyWire(); return;
+    applyWire(); paintFocus(); return;
   }
   const mk = (col, vc) => new THREE.MeshStandardMaterial({ color:col, roughness:0.85, metalness:0, envMapIntensity:ENV_I, side:THREE.DoubleSide,
     vertexColors:!!vc, polygonOffset:true, polygonOffsetFactor:1, polygonOffsetUnits:1 });
@@ -554,7 +574,7 @@ function applyStyle() {
       m.geometry = g;
     }
   }
-  applyWire();
+  applyWire(); paintFocus();
 }
 
 // ---------- Outlines: thin dark lines on every crease so gaps between doors show ----------
@@ -1427,29 +1447,222 @@ function updateOverlay() {
   if (ghostLabel.style.display !== 'none' && ghostLabel._p) placeLabel(ghostLabel, ghostLabel._p);
 }
 
+// ---------- Label QR (?d=…&p=x_y_z_sx_sy_sz&s=LxWxT&b=box): show where one panel sits in the furniture ----------
+// p = centre and bounding size of the panel in SketchUp coordinates, in mm (written by OyuGunXacTools labels)
+const focusMat = new THREE.MeshStandardMaterial({ color:0xff6a00, emissive:0xff6a00, emissiveIntensity:0.3, roughness:.6, side:THREE.DoubleSide,
+  polygonOffset:true, polygonOffsetFactor:-1, polygonOffsetUnits:-1 });
+const ghostFar = new THREE.MeshBasicMaterial({ color:0x8a94a0, transparent:true, opacity:0.05, side:THREE.DoubleSide, depthWrite:false });
+const ghostNear = new THREE.MeshBasicMaterial({ color:0x8a94a0, transparent:true, opacity:0.16, side:THREE.DoubleSide, depthWrite:false });
+let focusHit = null, focusNear = null, focusGhost = true;
+function clearFocus() {
+  focusHit = focusNear = null; $('focus').style.display = 'none'; outlineMat.opacity = 0.85;
+}
+function paintFocus() {
+  if (!focusHit) return;
+  outlineMat.opacity = focusGhost ? 0.3 : 0.85;
+  model.traverse(m => { if (!isSolid(m)) return;
+    if (focusHit.has(m)) m.material = focusMat;
+    else if (focusGhost) m.material = focusNear.has(m) ? ghostNear : ghostFar; });
+}
+function meshBox(m, box) {
+  const pos = m.geometry.attributes.position, v = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) box.expandByPoint(v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld));
+  return box;
+}
+function focusPanel(q) {
+  const p = (q.get('p') || '').split('_').map(Number);
+  if (!model || p.length !== 6 || p.some(n => !isFinite(n))) return;
+  clearFocus();
+  model.updateMatrixWorld(true);
+  // a panel is one mesh, or several meshes (one per material) directly inside one group
+  const own = new Map(), sets = [];
+  model.traverse(m => { if (!isSolid(m)) return;
+    const box = meshBox(m, new THREE.Box3());
+    sets.push({ meshes:[m], box, node:m.name ? m : m.parent });
+    const g = own.get(m.parent); if (g) { g.meshes.push(m); g.box.union(box); } else own.set(m.parent, { meshes:[m], box:box.clone(), node:m.parent }); });
+  for (const g of own.values()) if (g.meshes.length > 1) sets.push(g);
+  const c = model.localToWorld(new THREE.Vector3(p[0], p[2], -p[1]).multiplyScalar(0.001));   // SketchUp Z-up mm → viewer Y-up m
+  const size = new THREE.Vector3(p[3], p[5], p[4]).multiplyScalar(0.001);
+  const cc = new THREE.Vector3(), ss = new THREE.Vector3(), srt = v => [v.x, v.y, v.z].sort((a, b) => a - b), want = srt(size);
+  let best = null;
+  for (const s of sets) {
+    s.box.getCenter(cc); s.box.getSize(ss);
+    const cd = cc.distanceTo(c), sd = ss.distanceTo(size);
+    s.err = cd + sd; s.ok = s.err < 0.012 || (cd < 0.003 && sd < 0.15);
+    const h = srt(ss); s.same = h.every((x, i) => Math.abs(x - want[i]) < 0.002);
+    if (!best || s.err < best.err) best = s;
+  }
+  let hits = best && best.ok ? [best] : sets.filter(s => s.same), note = '';
+  if (!best || !best.ok) {
+    if (!hits.length) { applyStyle(); msg('Энэ хавтан загварт олдсонгүй. Загвар өөрчлөгдсөн бол стикерээ дахин хэвлэнэ үү.', 9000); return; }
+    note = ' · загвар өөрчлөгдсөн, ижил хэмжээтэй ' + hits.length + ' хавтан';
+  }
+  focusHit = new Set(hits.flatMap(s => s.meshes));
+  const cab = cabinetOf(hits[0].meshes[0]);
+  focusNear = new Set(); cab.traverse(m => { if (isSolid(m)) focusNear.add(m); });
+  focusGhost = true; $('fMode').textContent = 'Бүтнээр';
+  applyStyle();
+  let nm = ''; for (let n = hits[0].node; n && n !== model; n = n.parent) if (n.name && !/^(ID|mesh|geom|SketchUp|instance)[\w]*\d*$/i.test(n.name)) { nm = n.name; break; }
+  $('fName').textContent = nm.replace(/_/g, ' ').replace(/\s*#\d+$/, '').trim() || 'Хавтан';
+  const s = /^[\d.]+(x[\d.]+){2}$/.test(q.get('s') || '') ? q.get('s').replace(/x/g, ' × ') + ' мм' : '';
+  const b = /^\d+$/.test(q.get('b') || '') ? 'Box ' + q.get('b') : '';
+  $('fInfo').textContent = [b, s].filter(Boolean).join(' · ') + note;
+  $('focus').style.display = 'flex';
+  // look at the whole cabinet from its front-right, tall phones included
+  const cb = new THREE.Box3(); for (const m of focusNear) meshBox(m, cb); for (const m of focusHit) meshBox(m, cb);
+  const r = cb.getSize(new THREE.Vector3()).length() / 2 || 1, half = THREE.MathUtils.degToRad(camera.fov / 2);
+  const dist = r / Math.sin(Math.min(half, Math.atan(Math.tan(half) * camera.aspect))) * 1.1;
+  cb.getCenter(controls.target);
+  camera.position.copy(controls.target).add(new THREE.Vector3(0.5, 0.4, 0.77).normalize().multiplyScalar(dist));
+  controls.update();
+}
+$('fMode').onclick = () => { focusGhost = !focusGhost; $('fMode').textContent = focusGhost ? 'Бүтнээр' : 'Тодруулах'; applyStyle(); };
+
+// Every Drive request: full page address as referrer (the API key may be limited to ".../xac/*"), retry when Google is busy, say why it was refused
+async function driveGet(url) {
+  for (let n = 0; ; n++) {
+    const res = await fetch(url, { referrerPolicy: 'no-referrer-when-downgrade' });
+    if (res.ok) return res;
+    const t = await res.text().catch(() => '');
+    if (n < 3 && (res.status === 429 || res.status >= 500 || /rateLimitExceeded/i.test(t))) { await new Promise(ok => setTimeout(ok, 1000 * 2 ** n)); continue; }
+    if (res.status === 404) throw new Error('файл олдсонгүй эсвэл нээлттэй хуваалцаагүй');
+    const why = [[/SERVICE_DISABLED|accessNotConfigured/, 'Google Cloud дээр Drive API асаагаагүй'], [/REFERRER_BLOCKED|referer/i, 'API түлхүүр энэ сайтыг зөвшөөрөөгүй'],
+      [/API_KEY_SERVICE_BLOCKED/, 'API түлхүүрт Drive API зөвшөөрөөгүй'], [/API_KEY_INVALID|API key (not valid|expired)/i, 'API түлхүүр хүчингүй'],
+      [/rateLimit|quota/i, 'Drive-ийн хязгаар хэтэрсэн, түр хүлээгээд дахин нээнэ үү'], [/automated queries|unusual traffic/i, 'Google энэ сүлжээг түр хаасан, өөр интернэтээр нээнэ үү'],
+      [/cannotDownload|insufficient|forbidden/i, 'файлыг татах эрх хаалттай']].find(([re]) => re.test(t));
+    const raw = (t.match(/"reason":\s*"([^"]+)"/g) || []).map(x => x.split('"')[3]).join(', ');
+    throw new Error('Drive ' + res.status + ': ' + (why ? why[1] : 'шалтгаан тодорхойгүй') + (raw ? ' [' + raw + ']' : ''));
+  }
+}
+// Scanning label after label of one order: keep the Drive file, download it again only when it has changed
+async function driveFile(api, meta, load) {
+  const key = api + '#' + (meta.md5Checksum || ''), url = api + '?alt=media&supportsAllDrives=true&key=' + DRIVE_KEY;
+  let c = null;
+  try { c = meta.md5Checksum && 'caches' in self ? await caches.open('drive-models') : null; } catch {}
+  const id = 'https://drive.local/' + encodeURIComponent(key);
+  const old = c && await c.match(id).catch(() => null);
+  if (old) return old.blob();
+  const get = async () => { return (await driveGet(url)).blob(); };
+  const blob = await (load || get)();
+  if (c) try { for (const k of (await c.keys()).slice(0, -5)) await c.delete(k); await c.put(id, new Response(blob)); } catch {}
+  return blob;
+}
+
 // ?d=<Google Drive file id> — open a model shared from Google Drive ("Anyone with the link")
 const DRIVE_KEY = 'AIzaSyAMB_hPIzgkBWDzo8C0s6GqPX7LTWE29BA';
-(() => {
-  const id = new URLSearchParams(location.search).get('d');
-  if (!id) return;
-  if (!/^[\w-]{10,}$/.test(id)) { msg('Холбоос буруу байна', 4000); return; }
-  (async () => {
-    msg('Загвар ачаалж байна…', 0);
-    try {
-      const api = 'https://www.googleapis.com/drive/v3/files/' + id;
-      const meta = await fetch(api + '?fields=name&supportsAllDrives=true&key=' + DRIVE_KEY);
-      if (!meta.ok) throw new Error(meta.status === 404 ? 'файл олдсонгүй эсвэл нээлттэй хуваалцаагүй' : 'Drive ' + meta.status);
-      let name = (await meta.json()).name || 'model.skp';
-      if (!/\.(skp|dae|glb|gltf|obj|stl|fbx)$/i.test(name)) name += '.skp';
-      const res = await fetch(api + '?alt=media&supportsAllDrives=true&key=' + DRIVE_KEY);
-      if (!res.ok) throw new Error('Drive ' + res.status);
-      await openFiles([new File([await res.blob()], name)]);
-    } catch (e) {
-      console.error(e);
-      msg('Загвар ачаалж чадсангүй (' + (e.message || e) + ').', 9000);
+// The id is one file, or a folder sent by OyuGunXacTools "Утсанд илгээх": <gen>.json {name,size,parts,panels} + <gen>.000 … <gen>.nnn
+let curDrive = null, curPanels = [];
+const driveJson = async path => {
+  return (await driveGet('https://www.googleapis.com/drive/v3/files' + path + '&supportsAllDrives=true&key=' + DRIVE_KEY)).json();
+};
+const MODEL_RE = /\.(skp|dae|glb|gltf|obj|stl|fbx)$/i;
+async function driveFolder(id) {
+  const { files = [] } = await driveJson(`?q='${id}'+in+parents+and+trashed=false&orderBy=createdTime+desc&pageSize=1000&includeItemsFromAllDrives=true&fields=files(id,name,md5Checksum)`);
+  const head = files.find(f => /^\w+\.json$/.test(f.name));
+  const api = f => 'https://www.googleapis.com/drive/v3/files/' + f.id;
+  if (!head) {   // a folder filled by hand
+    const f = files.find(x => MODEL_RE.test(x.name));
+    if (!f) throw new Error('хавтсанд загвар алга');
+    return { file: new File([await driveFile(api(f), f)], f.name), panels: [] };
+  }
+  const gen = head.name.slice(0, -5), info = JSON.parse(await (await driveFile(api(head), head)).text());
+  const parts = Array.from({ length: info.parts }, (_, i) => files.find(f => f.name === gen + '.' + String(i).padStart(3, '0')));
+  if (parts.some(p => !p)) throw new Error('илгээлт дутуу байна, дахин илгээнэ үү');
+  const key = { md5Checksum: gen }, blobs = [];
+  const blob = await driveFile('folder/' + id, key, async () => {
+    let done = 0;
+    for (let i = 0; i < parts.length; i += 4) {
+      blobs.push(...await Promise.all(parts.slice(i, i + 4).map(async p => {
+        const b = await (await driveGet(api(p) + '?alt=media&supportsAllDrives=true&key=' + DRIVE_KEY)).blob(); msg('Загвар татаж байна… ' + Math.round(++done / parts.length * 100) + '%', 0); return b;
+      })));
     }
-  })();
-})();
+    return new Blob(blobs);
+  });
+  if (blob.size !== info.size) throw new Error('файл бүрэн татагдсангүй');
+  return { file: new File([blob], info.name.replace(/[\\/:*?"<>|]/g, ' ') + '.skp'), panels: info.panels || [] };
+}
+async function openDrive(q) {
+  const id = q.get('d');
+  if (!/^[\w-]{10,}$/.test(id || '')) { msg('Холбоос буруу байна', 4000); return; }
+  msg('Загвар ачаалж байна…', 0);
+  try {
+    const info = await driveJson('/' + id + '?fields=name,md5Checksum,mimeType');
+    let got;
+    if (info.mimeType === 'application/vnd.google-apps.folder') got = await driveFolder(id);
+    else {
+      const name = (info.name || 'model') + (MODEL_RE.test(info.name || '') ? '' : '.skp');
+      got = { file: new File([await driveFile('https://www.googleapis.com/drive/v3/files/' + id, info)], name), panels: [] };
+    }
+    const was = model;
+    await openFiles([got.file]);
+    if (model === was) return;   // the reason is already on screen
+    curDrive = id; curPanels = got.panels;
+    focusPanel(q);
+  } catch (e) {
+    console.error(e);
+    msg('Загвар ачаалж чадсангүй (' + (e.message || e) + ').', 30000);
+  }
+}
+if (new URLSearchParams(location.search).get('d')) openDrive(new URLSearchParams(location.search));
+
+// ---------- 📷 Стикер: scan label after label without leaving the model, or type the label number ----------
+let scanStream = null, scanBusy = false, scanLast = '', scanAt = 0;
+const scanSay = (t, hit) => { $('scanS').textContent = t; $('scan').classList.toggle('hit', !!hit); };
+function scanStop() {
+  scanView(false);
+  $('scan').style.display = 'none'; $('scanBtn').classList.remove('on'); $('scanV').srcObject = null;
+  if (scanStream) scanStream.getTracks().forEach(t => t.stop()); scanStream = null;
+}
+async function qrReader() {   // the phone's own reader where there is one (Android Chrome), else jsQR (iPhone)
+  try { if ('BarcodeDetector' in self && (await BarcodeDetector.getSupportedFormats()).includes('qr_code')) {
+    const d = new BarcodeDetector({ formats: ['qr_code'] }); return async v => (await d.detect(v))[0]?.rawValue; } } catch {}
+  if (!window.jsQR) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'jsqr.js'; s.onload = ok; s.onerror = no; document.head.append(s); });
+  const c = document.createElement('canvas'), g = c.getContext('2d', { willReadFrequently: true });
+  return async v => { const k = Math.min(1, 900 / v.videoWidth); c.width = v.videoWidth * k; c.height = v.videoHeight * k; g.drawImage(v, 0, 0, c.width, c.height);
+    const r = jsQR(g.getImageData(0, 0, c.width, c.height).data, c.width, c.height, { inversionAttempts: 'dontInvert' }); return r && r.data; };
+}
+// the model moves up, clear of the camera box
+const scanView = on => on ? camera.setViewOffset(innerWidth, innerHeight, 0, innerHeight * 0.17, innerWidth, innerHeight) : camera.clearViewOffset();
+addEventListener('resize', () => scanView($('scan').style.display === 'block'));
+async function scanStart() {
+  $('scan').style.display = 'block'; scanView(true); $('scanBtn').classList.add('on'); scanLast = ''; scanSay('Камер нээж байна…');
+  try {
+    const st = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 960 } } });
+    if ($('scan').style.display === 'none' || scanStream) { st.getTracks().forEach(t => t.stop()); return; }   // closed (or opened twice) while the phone was asking
+    scanStream = st; $('scanV').srcObject = st; await $('scanV').play();
+    const read = await qrReader(); scanSay('Стикерийн QR-ыг камерт харуулна уу');
+    while (scanStream === st) {
+      try { const t = !scanBusy && $('scanV').readyState >= 2 && await read($('scanV')); if (t && scanStream === st) scanHit(t); } catch {}
+      await new Promise(r => setTimeout(r, 150));
+    }
+  } catch (e) {
+    scanSay(e && e.name === 'NotAllowedError' ? 'Камерын зөвшөөрөл өгөөгүй байна. № бичиж хайж болно.' : 'Камер нээгдсэнгүй. № бичиж хайж болно.');
+  }
+}
+async function scanHit(t) {
+  if (t === scanLast && Date.now() - scanAt < 4000) { scanAt = Date.now(); return; }   // the same label is still in front of the camera
+  scanLast = t; scanAt = Date.now();
+  const at = t.indexOf('?'), q = new URLSearchParams(at < 0 ? '' : t.slice(at + 1));
+  if (!q.get('d')) { scanSay(/Деталь:/.test(t) ? '3D холбоосгүй хуучин стикер' : 'Манай стикер биш байна'); return; }
+  if (navigator.vibrate) navigator.vibrate(60);
+  await showLabel(q);
+}
+async function showLabel(q) {
+  scanBusy = true;
+  try {
+    if (q.get('d') !== curDrive) { scanSay('Энэ стикерийн загварыг нээж байна…'); await openDrive(q); } else focusPanel(q);
+    scanSay(focusHit && q.get('d') === curDrive ? '✓ ' + $('fName').textContent : 'Хавтан олдсонгүй', focusHit && q.get('d') === curDrive);
+  } finally { scanBusy = false; }
+}
+$('scanBtn').onclick = () => $('scan').style.display === 'block' ? scanStop() : scanStart();
+$('scanX').onclick = scanStop;
+$('scanF').onsubmit = e => {
+  e.preventDefault(); const n = +($('scanN').value.match(/\d+/) || [])[0], p = curPanels.find(x => x[0] === n);
+  if (!curPanels.length) { scanSay('Энэ загварт дугаарын жагсаалт алга. SketchUp-аас стикертэй нь хамт илгээнэ үү.'); return; }
+  if (!p || !p[2]) { scanSay('№' + ($('scanN').value.trim() || '?') + ' олдсонгүй (1-' + curPanels.length + ')'); return; }
+  $('scanN').blur(); showLabel(new URLSearchParams('d=' + curDrive + '&' + p[2]));
+};
+addEventListener('visibilitychange', () => { if (document.hidden && scanStream) scanStop(); });
 // ?m=models/xxxx.skp — open a customer's model straight from a link / QR code
 (() => {
   const m = new URLSearchParams(location.search).get('m');
@@ -1615,11 +1828,11 @@ addEventListener('resize', () => {
   renderer.setSize(innerWidth, innerHeight);
   openMats.forEach(m => m.resolution.set(innerWidth, innerHeight));
 });
-renderer.setAnimationLoop(() => { if (pendingThumbId && model) captureThumb(); stepDoors(); controls.update(); centerTick(); updateOverlay(); renderer.render(scene, camera); renderLoupe(); });
+renderer.setAnimationLoop(() => { if (pendingThumbId && model) captureThumb(); stepDoors(); if (focusHit) focusMat.emissiveIntensity = 0.3 + 0.25 * Math.sin(performance.now() / 260); controls.update(); centerTick(); updateOverlay(); renderer.render(scene, camera); renderLoupe(); });
 </script>
 <script>
 // ---- app version: shown in the header; a note pops up once after each update ----
-const APP_VERSION = '1.33';
+const APP_VERSION = '1.36';
 document.getElementById('ver').textContent = 'Шинэчлэл ' + APP_VERSION;
 try {
   const prev = localStorage.getItem('appVersion');

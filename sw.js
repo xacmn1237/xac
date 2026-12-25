@@ -1,7 +1,7 @@
 // Offline support. App files: network first (so updates arrive), cache when offline.
 // three.js library from the CDN: cached once, then always served from the cache.
-const CACHE = '3d-uzegch-v1.33';
-const LOCAL = ["./", "index.html", "manifest.json", "icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png"];
+const CACHE = '3d-uzegch-v1.36';
+const LOCAL = ["./", "index.html", "manifest.json", "jsqr.js", "icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png"];
 const CDN = [
   "https://cdn.jsdelivr.net/npm/openskp@1.3.0/+esm",
   "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -32,7 +32,7 @@ self.addEventListener('install', e => {
 });
 self.addEventListener('activate', e => {
   e.waitUntil((async () => {
-    for (const k of await caches.keys()) if (k !== CACHE) await caches.delete(k);
+    for (const k of await caches.keys()) if (k !== CACHE && k !== 'drive-models') await caches.delete(k);
     await self.clients.claim();
   })());
 });
@@ -59,7 +59,7 @@ self.addEventListener('fetch', e => {
     if (sameOrigin) {
       try {
         const res = await fetch(req, { cache: 'no-cache' });
-        if (res.ok) c.put(req, res.clone());
+        if (res.ok && !new URL(req.url).search) c.put(req, res.clone());   // every label QR has its own ?p=…: one copy of the page is enough
         return res;
       } catch (err) {
         return (await c.match(req, { ignoreSearch: true })) ||
@@ -67,7 +67,7 @@ self.addEventListener('fetch', e => {
       }
     }
     if (new URL(req.url).hostname === 'www.googleapis.com') {
-      try { const res = await fetch(req); if (res.ok) c.put(req, res.clone()); return res; }
+      try { const res = await fetch(req); if (res.ok && !/alt=media/.test(req.url)) c.put(req, res.clone()); return res; }   // models: kept by the page itself
       catch (err) { return (await c.match(req)) || Response.error(); }
     }
     const hit = await c.match(req);
