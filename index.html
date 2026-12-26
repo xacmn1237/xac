@@ -594,10 +594,23 @@ THREE.Material.prototype.onBeforeCompile = function (sh) {
       if (n < -0.004 || n > N.w || w < -U.w || w > W.w || u < -C.w || u > P.w + C.w) continue;
       float q = length(vec2(w, n)), e = q + 0.03;
       vec3 l = P.xyz + U.xyz * clamp(u, 0.0, P.w) + vViewPosition; l /= max(length(l), 1e-4);
-      float f = (atan((P.w - u) / e) + atan(u / e)) / e * (0.25 + 0.75 * max(n, 0.0) / max(q, 1e-4)) * max(dot(normal, l) * 0.85 + 0.15, 0.0) * smoothstep(0.55, 0.05, q);
+      float f = (atan((P.w - u) / e) + atan(u / e)) / e * (0.25 + 0.75 * max(n, 0.0) / max(q, 1e-4)) * max(dot(normal, l) * 0.85 + 0.15, 0.0) * smoothstep(0.55 + 0.45 * max(n, 0.0) / max(q, 1e-4), 0.05, q);
       reflectedLight.directDiffuse += diffuseColor.rgb * C.rgb * f * ledK;
     }`);
 };
+// The light itself: a soft fan that falls from the strip and fades out. Box (u, w, n) in metres, looked through in 16 steps.
+const beamMat = () => new THREE.ShaderMaterial({ transparent:true, depthWrite:false, toneMapped:false, uniforms:{ B0:{ value:new THREE.Vector3() }, B1:{ value:new THREE.Vector3() }, C:{ value:new THREE.Color() }, L:{ value:0 } },
+  vertexShader:`varying vec3 p; varying vec3 eye; void main() { p = position; eye = (inverse(modelViewMatrix) * vec4(0., 0., 0., 1.)).xyz; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }`,
+  fragmentShader:`varying vec3 p; varying vec3 eye; uniform vec3 B0; uniform vec3 B1; uniform vec3 C; uniform float L;
+    void main() {
+      vec3 d = normalize(p - eye), t0 = (B0 - p) / d, t1 = (B1 - p) / d, m = max(t0, t1); float T = max(min(m.x, min(m.y, m.z)), 0.0), a = 0.0;
+      for (int i = 0; i < 16; i++) { vec3 q = p + d * T * (float(i) + 0.5) / 16.0; float s = 0.02 + q.z * 0.62, e = 0.02 + q.z * 0.3;
+        a += exp(-2.2 * q.y * q.y / (s * s)) * pow(max(1.0 - q.z / B1.z, 0.0), 1.6) / (0.35 + q.z * 5.0) * smoothstep(-e, e, q.x) * smoothstep(-e, e, L - q.x); }
+      a = 1.0 - exp(-a * T / 16.0 * 5.0);
+      a += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * min(a, 0.05);   // hides the rings of a slow fade
+      gl_FragColor = vec4(C, clamp(a, 0.0, 0.75));
+      #include <colorspace_fragment>
+    }` });
 function buildLeds() {
   leds = []; model.updateMatrixWorld(true);
   const RE = /Гэрлийн.?туяа/, groups = new Map(), inv = model.matrixWorld.clone().invert(), rel = new THREE.Matrix4();
@@ -643,6 +656,12 @@ function buildLeds() {
     const deep = [0.03, Math.min(0.25, l.reach * 0.6)], minus = l.W.clone().negate(), back = l.U.clone().negate();
     l.w0 = Math.max(...deep.map(n => far(l, l.len / 2, n, minus))) + 0.01; l.w1 = Math.max(...deep.map(n => far(l, l.len / 2, n, l.W))) + 0.01;
     l.end = Math.max(...deep.map(n => Math.max(far(l, l.len - 0.02, n, l.U), far(l, 0.02, n, back)))) + 0.01;
+    const h = Math.min(l.reach - 0.012, 0.7), side = h * 0.75, end = Math.min(l.end - 0.011, 0.2); if (h < 0.03) continue;
+    const m = beamMat(), a = m.uniforms.B0.value.set(-end, -Math.min(l.w0 - 0.011, side), 0.001), b = m.uniforms.B1.value.set(l.len + end, Math.min(l.w1 - 0.011, side), h);
+    m.uniforms.C.value.copy(l.c).lerp(new THREE.Color(1, 1, 1), 0.25); m.uniforms.L.value = l.len;
+    const g = new THREE.BoxGeometry(b.x - a.x, b.y - a.y, b.z - a.z).translate((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2);
+    g.boundingBox = new THREE.Box3(new THREE.Vector3(l.len / 2, 0, 0), new THREE.Vector3(l.len / 2, 0, 0));   // the light must not count in the model's size
+    const beam = new THREE.Mesh(g, m); beam.userData.openMark = true; beam.raycast = () => {}; beam.renderOrder = 3; beam.position.set(-l.len / 2, 0, -0.0008); l.bar.add(beam);
   }
 }
 function stepLeds() {
@@ -2049,7 +2068,7 @@ renderer.setAnimationLoop(() => { if (pendingThumbId && model) captureThumb(); s
 </script>
 <script>
 // ---- app version: shown in the header; a note pops up once after each update ----
-const APP_VERSION = '1.43';
+const APP_VERSION = '1.44';
 document.getElementById('ver').textContent = 'Шинэчлэл ' + APP_VERSION;
 try {
   const prev = localStorage.getItem('appVersion');
