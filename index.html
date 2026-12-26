@@ -617,9 +617,9 @@ const beamMat = () => new THREE.ShaderMaterial({ transparent:true, depthWrite:fa
       vec3 d = normalize(p - eye), t0 = (B0 - p) / d, t1 = (B1 - p) / d, m = max(t0, t1); float T = max(min(m.x, min(m.y, m.z)), 0.0), a = 0.0;
       for (int i = 0; i < 16; i++) { vec3 q = p + d * T * (float(i) + 0.5) / 16.0; float s = 0.02 + q.z * 0.62, e = 0.02 + q.z * 0.3;
         a += exp(-2.2 * q.y * q.y / (s * s)) * pow(max(1.0 - q.z / B1.z, 0.0), 1.6) / (0.35 + q.z * 5.0) * smoothstep(-e, e, q.x) * smoothstep(-e, e, L - q.x); }
-      a = 1.0 - exp(-a * T / 16.0 * 5.0);
+      a = 1.0 - exp(-a * T / 16.0 * 3.0);
       a += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * min(a, 0.05);   // hides the rings of a slow fade
-      gl_FragColor = vec4(C, clamp(a, 0.0, 0.75));
+      gl_FragColor = vec4(C, clamp(a, 0.0, 0.5));
       #include <colorspace_fragment>
     }` });
 function buildLeds() {
@@ -684,7 +684,7 @@ function stepLeds() {
     on.forEach((l, i) => { const p = l.P.clone().multiplyScalar(s).applyMatrix4(mv), u = dir(l.U), w = dir(l.W), n = dir(l.N);
       V[i*5].set(p.x, p.y, p.z, l.len); V[i*5+1].set(u.x, u.y, u.z, l.w0); V[i*5+2].set(w.x, w.y, w.z, l.w1); V[i*5+3].set(n.x, n.y, n.z, l.reach); V[i*5+4].set(l.c.r, l.c.g, l.c.b, l.end); });
   }
-  ledU.ledN.value = on.length; ledU.ledK.value = 0.28;
+  ledU.ledN.value = on.length; ledU.ledK.value = 0.18;
 }
 
 // ---------- Uniform colour styles (body one colour, edge banding another, glass kept) ----------
@@ -2096,7 +2096,7 @@ renderer.setAnimationLoop(() => { if (pendingThumbId && model) captureThumb(); s
 </script>
 <script>
 // ---- app version: shown in the header; a note pops up once after each update ----
-const APP_VERSION = '1.45';
+const APP_VERSION = '1.46';
 document.getElementById('ver').textContent = 'Шинэчлэл ' + APP_VERSION;
 try {
   const prev = localStorage.getItem('appVersion');
