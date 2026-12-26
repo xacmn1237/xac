@@ -379,7 +379,9 @@ function skpMoves(scene, file, unzipSync) {
     const lines = [];
     for (const g of down(def, 0x8813, 0x9113, 0x6942)) {
       const at = kids(g[0], g[1], 0x6842)[0], geo = kids(g[0], g[1], 0x6A42)[0];
-      if (!at || !geo || geo[1] - geo[0] < 64 || !txt(...at).includes('door_symbol')) continue;
+      const say = at && txt(...at);
+      if (!at || !geo || geo[1] - geo[0] < 64 || !say.includes('door_symbol')) continue;
+      lines.fold = say.includes('fold_up') ? 'up' : say.includes('fold_low') ? 'low' : lines.fold;
       const f = Array.from({ length: 8 }, (_, i) => v.getFloat64(geo[0] + i * 8, true));
       lines.push([f[6], f[7]].map(t => { const q = [0, 1, 2].map(i => (f[i] + f[i + 3] * t) * 0.0254); return [q[0], q[2], -q[1]]; }));
     }
@@ -413,9 +415,16 @@ function skpMoves(scene, file, unzipSync) {
     const p = pt(m, piv), c = pt(m, mid), aw = dir(ax), nw = sub(pt(m, fr), c);
     return [0, ...su(p), ...su(aw, 1), dot(cross(aw, sub(c, p)), nw) > 0 ? 90 : -90];
   };
+  // a pair that folds up in the middle: the upper door lifts 70°, the lower one follows its edge, hanging upright
+  const foldUp = (u, m) => { const mv = swing(u, mul(m, u.matrix), marks.get(u.definitionName)); if (mv) mv[7] = Math.sign(mv[7]) * 70; return mv; };
+  const foldLow = (n, u, m) => { const mv = foldUp(u, m); if (!mv) return null;
+    return [2, ...mv.slice(1), mv[1], mv[2], (box(u, mul(m, u.matrix))[0][1] + box(n, mul(m, n.matrix))[1][1]) * 500, 0]; };
+  const folded = n => (marks.get(n.definitionName) || {}).fold;
+  const mateOf = (n, all) => { const f = folded(n); if (!f) return null; const [a, b] = box(n, n.matrix); return all.find(u => { if (!folded(u) || folded(u) === f) return false; const [p, q] = box(u, u.matrix);
+    return Math.abs(f === 'low' ? p[1] - b[1] : q[1] - a[1]) < 0.02 && [0, 2].every(i => Math.abs(p[i] - a[i]) < 0.02 && Math.abs(q[i] - b[i]) < 0.02); }); };
   const find = (n, m, deep) => { const l = marks.get(n.definitionName); if (l) return swing(n, m, l);
     if (deep) for (const c of n.children) { const r = find(c, mul(m, c.matrix), deep - 1); if (r) return r; } return null; };
-  const walk = (n, pm) => {
+  const walk = (n, pm, near = []) => {
     const m = mul(pm, n.matrix), at = (n.attributeDictionaries || {}).PanelTools || {};
     const plan = 'door_open_tr' in at && (String(at.door_open_plan).match(/-?\d+(\.\d+)?(e[-+]?\d+)?/gi) || []).map(Number);
     const tr0 = plan && plan[0] === 1 && (String(at.door_open_tr).match(/-?\d+(\.\d+)?(e[-+]?\d+)?/gi) || []).map(Number);
@@ -424,7 +433,8 @@ function skpMoves(scene, file, unzipSync) {
       const q = i => [plan[i] * 0.0254, plan[i + 2] * 0.0254, -plan[i + 1] * 0.0254], o = pt(pm, [0, 0, 0]);
       if (plan[0] === 1) push(n, m, [1, ...su(sub(o, pt(pm, q(1))))]);
       else { const a = sub(pt(pm, q(4)), o), l = len(a), det = dot(cross(pm.slice(0, 3), pm.slice(4, 7)), pm.slice(8, 11));
-        push(n, m, [0, ...su(pt(pm, q(1))), ...su(a.map(x => x / l), 1), -plan[7] * 180 / Math.PI * Math.sign(det)]); }
+        const hd = [...su(pt(pm, q(1))), ...su(a.map(x => x / l), 1)], deg = r => r * 180 / Math.PI * Math.sign(det);
+        push(n, m, plan[0] === 2 ? [2, ...hd, deg(plan[7]), ...su(pt(pm, q(8))), 1] : [0, ...hd, -deg(plan[7])]); }
       return;
     }
     if (/^Шургуулга \(/.test(n.name) && !/ (зүүн|баруун|урд|хойд|доод)$/.test(n.name)) {   // slides out whole to its own front, whatever is drawn on it
@@ -439,11 +449,12 @@ function skpMoves(scene, file, unzipSync) {
       push(n, m, [1, ...su(sub(pt(m, v), pt(m, [0, 0, 0])))]);
       return;
     }
-    const mv = find(n, m, /^(Хаалга|Шилэн хаалга)/.test(n.name) ? 3 : 0);
+    const two = mateOf(n, near);
+    const mv = two ? (folded(n) === 'low' ? foldLow(n, two, pm) : foldUp(n, pm)) : find(n, m, /^(Хаалга|Шилэн хаалга)/.test(n.name) ? 3 : 0);
     if (mv) { push(n, m, mv); return; }
-    n.children.forEach(c => walk(c, m));
+    n.children.forEach(c => walk(c, m, n.children));
   };
-  scene.sceneHierarchy.children.forEach(c => walk(c, scene.sceneHierarchy.matrix || I));
+  scene.sceneHierarchy.children.forEach(c => walk(c, scene.sceneHierarchy.matrix || I, scene.sceneHierarchy.children));
   return out;
 }
 async function skpConvert(api, buf) {
@@ -1031,8 +1042,9 @@ function doorInfo(o, P) {
     const toP = o.parent.matrixWorld.clone().invert().multiply(model.matrixWorld), base = o.matrix.clone();   // model → the part's parent
     const at = v => v.applyMatrix4(toP), zero = at(new THREE.Vector3());
     if (mv[0] === 1) return { o, kind: 'slide', vL: at(suVec(mv.slice(1))).sub(zero), base, t: 0, from: 0, target: 0 };
-    return { o, kind: 'swing', pivotL: at(suVec(mv.slice(1, 4))), axisL: at(suVec(mv.slice(4, 7), 1)).sub(zero).normalize(),
-      angle: THREE.MathUtils.degToRad(mv[7]) * (toP.determinant() < 0 ? -1 : 1), base, t: 0, from: 0, target: 0 };
+    const turn = a => THREE.MathUtils.degToRad(a) * (toP.determinant() < 0 ? -1 : 1);
+    const d = { o, kind: 'swing', pivotL: at(suVec(mv.slice(1, 4))), axisL: at(suVec(mv.slice(4, 7), 1)).sub(zero).normalize(), angle: turn(mv[7]), base, t: 0, from: 0, target: 0 };
+    return mv[0] === 2 ? { ...d, kind: 'fold', jointL: at(suVec(mv.slice(8, 11))), wasOpen: mv[11] } : d;
   }
   const box = new THREE.Box3();
   o.traverse(c => { if (isSolid(c)) box.expandByObject(c); });
@@ -1170,9 +1182,22 @@ function neighbourSides(o, box, nAx, h) {
   });
   return res;
 }
+const turnAt = (p, ax, a) => new THREE.Matrix4().makeTranslation(p.x, p.y, p.z).multiply(new THREE.Matrix4().makeRotationAxis(ax, a)).multiply(new THREE.Matrix4().makeTranslation(-p.x, -p.y, -p.z));
+// lower door of a folding pair: stays upright and follows the upper one's edge, u = 0 closed … 1 open
+function foldAt(d, u) {
+  const v = d.jointL.clone().applyMatrix4(turnAt(d.pivotL, d.axisL, d.angle * u)).sub(d.jointL);
+  return new THREE.Matrix4().makeTranslation(v.x, v.y, v.z);
+}
+// the other door of the pair: same top hinge
+function foldMate(o) {
+  const a = sentMove(o); if (!a || a[0] === 1) return null;
+  return o.parent.children.find(q => { const b = q !== o && sentMove(q); return b && a[0] + b[0] === 2 && b[0] !== 1 && [1, 2, 3].every(i => Math.abs(a[i] - b[i]) < 2); });
+}
 function applyDoor(d) {
   const m = new THREE.Matrix4();
-  if (d.kind === 'swing') {
+  if (d.kind === 'fold') {
+    m.copy(foldAt(d, d.wasOpen ? 1 - d.t : d.t)); if (d.wasOpen) m.multiply(foldAt(d, 1).invert());
+  } else if (d.kind === 'swing') {
     m.makeTranslation(d.pivotL.x, d.pivotL.y, d.pivotL.z)
      .multiply(new THREE.Matrix4().makeRotationAxis(d.axisL, d.angle * d.t))
      .multiply(new THREE.Matrix4().makeTranslation(-d.pivotL.x, -d.pivotL.y, -d.pivotL.z));
@@ -1184,8 +1209,11 @@ function toggleOpenAt(cx, cy) {
   const r = partAt(cx, cy); if (!r) return;
   const d = r.o.userData.door || (r.o.userData.door = doorInfo(r.o, r.point));
   if (!d) return;
-  d.from = d.t; d.target = d.target ? 0 : 1; d.start = performance.now();
-  if (!activeDoors.includes(d)) activeDoors.push(d);
+  const go = d.target ? 0 : 1, two = foldMate(r.o);
+  for (const q of two ? [d, two.userData.door || (two.userData.door = doorInfo(two, r.point))] : [d]) {
+    q.from = q.t; q.target = go; q.start = performance.now();
+    if (!activeDoors.includes(q)) activeDoors.push(q);
+  }
   if (isTouch) { highlight(r.o); clearTimeout(toggleOpenAt._t); toggleOpenAt._t = setTimeout(() => highlight(null), 350); }
 }
 function stepDoors() {
@@ -2068,7 +2096,7 @@ renderer.setAnimationLoop(() => { if (pendingThumbId && model) captureThumb(); s
 </script>
 <script>
 // ---- app version: shown in the header; a note pops up once after each update ----
-const APP_VERSION = '1.44';
+const APP_VERSION = '1.45';
 document.getElementById('ver').textContent = 'Шинэчлэл ' + APP_VERSION;
 try {
   const prev = localStorage.getItem('appVersion');
