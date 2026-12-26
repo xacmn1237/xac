@@ -188,6 +188,7 @@
   <button id="dimmode">📐 Дотор хэмжээ</button>
   <button id="boxmode">📦 Box хэмжээ</button>
   <button id="openmode">🚪 Нээж хаах</button>
+  <button id="ledBtn" style="display:none">💡 Гэрэл</button>
   <button id="doors">Хаалга нуух</button>
   <button id="hidemode">Дарж нуух</button>
   <button id="undoHide" style="display:none">↩ Буцааж гаргах</button>
@@ -349,7 +350,7 @@ function setModel(obj, name, ext) {
     const mats = Array.isArray(o.material) ? o.material : [o.material];
     mats.forEach(m => { if (m) { m.side = THREE.DoubleSide; if ('envMapIntensity' in m) m.envMapIntensity = ENV_I; m.polygonOffset = true; m.polygonOffsetFactor = 1; m.polygonOffsetUnits = 1; if (m.map) m.map.colorSpace = THREE.SRGBColorSpace; } });
   }});
-  styleCache = null; addOutlines(); applyWire(); frame(); applyStyle();
+  buildLeds(); styleCache = null; addOutlines(); applyWire(); frame(); applyStyle();
   $('empty').style.display = 'none'; $('name').textContent = name; msg('');
 }
 
@@ -428,7 +429,15 @@ function skpMoves(scene, file, unzipSync) {
       return;
     }
     if (/^Шургуулга \(/.test(n.name) && !/ (зүүн|баруун|урд|хойд|доод)$/.test(n.name)) {   // slides out whole to its own front, whatever is drawn on it
-      const [a, b] = box(n, I); if (a[2] < b[2]) push(n, m, [1, ...su(sub(pt(m, [0, 0, b[2] - a[2] < 0.1 ? 0.35 : (b[2] - a[2]) * 0.7]), pt(m, [0, 0, 0])))]);
+      const [a, b] = box(n, I); if (a[2] > b[2]) return;
+      let k = 2, side = 1, area = 0;   // the front may stand on any side of the box; SketchUp's -Y is +z here
+      const inner = [[1e9, 1e9, 1e9], [-1e9, -1e9, -1e9]], isBox = c => /^(Шургуулга(?!ны нүүр)|HiGold)/.test(c.name);
+      n.children.filter(isBox).forEach(c => grow(c, c.matrix, inner));
+      if (inner[0][0] < inner[1][0]) for (const c of n.children) { if (isBox(c)) continue;
+        const [p, q] = box(c, c.matrix), z = sub(q, p), t = z[0] < z[2] ? 0 : 2, mid = (p[t] + q[t]) / 2, f = z[2 - t] * z[1];
+        if (z[0] > 0 && f > area && (mid < inner[0][t] || mid > inner[1][t])) { area = f; k = t; side = mid > inner[1][t] ? 1 : -1; } }
+      const d = b[k] - a[k], v = [0, 0, 0]; v[k] = side * (d < 0.1 ? 0.35 : d * 0.7);
+      push(n, m, [1, ...su(sub(pt(m, v), pt(m, [0, 0, 0])))]);
       return;
     }
     const mv = find(n, m, /^(Хаалга|Шилэн хаалга)/.test(n.name) ? 3 : 0);
@@ -567,6 +576,88 @@ function edgeColours(root, xml) {
     const c = o.parent.children.filter(l => l.isLineSegments).map(l => cols.get(matsOf(l)[0]?.name)).find(Boolean);
     if (c) for (const m of matsOf(o)) if (m?.map) m.userData.avg = c;
   });
+}
+
+// ---------- LED strips ----------
+// SketchUp draws an LED's light as a flat see-through sheet ("Гэрлийн туяа"). Here the sheet only says where the strip is and
+// where it shines: the light itself is worked out on every surface around it, inside the box that walls and boards leave open.
+const LED_MAX = 16;   // shortcut: the nearest 16 strips shine at once, raise it if a phone can take more
+const ledU = { ledN:{ value:0 }, ledK:{ value:1 }, ledV:{ value:Array.from({ length:LED_MAX * 5 }, () => new THREE.Vector4()) } };
+let leds = [], ledDim = false;
+THREE.Material.prototype.onBeforeCompile = function (sh) {
+  if (!sh.fragmentShader.includes('#include <lights_fragment_end>')) return;
+  Object.assign(sh.uniforms, ledU);
+  sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform int ledN; uniform float ledK; uniform vec4 ledV[' + LED_MAX * 5 + '];')
+    .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+    for (int i = 0; i < ${LED_MAX}; i++) { if (i >= ledN) break;
+      vec4 P = ledV[i*5], U = ledV[i*5+1], W = ledV[i*5+2], N = ledV[i*5+3], C = ledV[i*5+4];   // xyz + length, side -, side +, reach, end room
+      vec3 d = -vViewPosition - P.xyz; float u = dot(d, U.xyz), w = dot(d, W.xyz), n = dot(d, N.xyz);
+      if (n < 0.0 || n > N.w || w < -U.w || w > W.w || u < -C.w || u > P.w + C.w) continue;
+      float q = length(vec2(w, n)), e = q + 0.03;
+      vec3 l = P.xyz + U.xyz * clamp(u, 0.0, P.w) + vViewPosition; l /= max(length(l), 1e-4);
+      float f = (atan((P.w - u) / e) + atan(u / e)) / e * (0.25 + 0.75 * n / max(q, 1e-4)) * max(dot(normal, l) * 0.85 + 0.15, 0.0) * smoothstep(1.8, 0.5, q);
+      reflectedLight.directDiffuse += diffuseColor.rgb * C.rgb * f * ledK;
+    }`);
+};
+function buildLeds() {
+  leds = []; model.updateMatrixWorld(true);
+  const RE = /Гэрлийн.?туяа/, groups = new Map(), inv = model.matrixWorld.clone().invert(), rel = new THREE.Matrix4();
+  model.traverse(o => { if (!isSolid(o)) return;
+    let own = null; for (let p = o; p && p !== model; p = p.parent) if (RE.test(p.name || '')) own = p;
+    if (!own && matsOf(o).every(m => RE.test(m?.name || ''))) own = o.parent;
+    if (own) { groups.has(own) || groups.set(own, []); groups.get(own).push(o); } });
+  const scale = model.scale.x;   // measured in the model's own space, in metres
+  for (const [own, ms] of groups) {
+    const planes = [];   // an L-shaped strip has one sheet per side
+    for (const m of ms) { m.visible = false; const mats = matsOf(m), g = m.geometry, pos = g.attributes.position; rel.multiplyMatrices(inv, m.matrixWorld);
+      for (const gr of g.groups.length ? g.groups : [{ start:0, count:pos.count, materialIndex:0 }]) for (let i = gr.start; i + 2 < Math.min(gr.start + gr.count, pos.count); i += 3) {
+        const p = [0, 1, 2].map(k => new THREE.Vector3().fromBufferAttribute(pos, i + k).applyMatrix4(rel).multiplyScalar(scale)), mat = mats[gr.materialIndex || 0];
+        const n = new THREE.Vector3().subVectors(p[1], p[0]).cross(new THREE.Vector3().subVectors(p[2], p[0])); if (n.length() < 1e-10) continue; n.normalize();
+        let pl = planes.find(x => Math.abs(x.n.dot(n)) > 0.999 && Math.abs(x.n.dot(p[0]) - x.d) < 0.003);
+        if (!pl) planes.push(pl = { n, d:n.dot(p[0]), t:[] });
+        pl.t.push({ p, a:mat.opacity, c:mat.color }); } }
+    for (const pl of planes) {
+      const mid = f => { const v = new THREE.Vector3(), t = pl.t.filter(f); t.forEach(x => x.p.forEach(q => v.add(q))); return v.divideScalar(t.length * 3); };
+      const hi = Math.max(...pl.t.map(x => x.a)), lo = Math.min(...pl.t.map(x => x.a)); if (hi - lo < 0.05) continue;
+      const N = mid(x => x.a <= lo).sub(mid(x => x.a >= hi)), src = pl.t.find(x => x.a >= hi);
+      // the strip runs along the sheet, square to the way it fades
+      const U = new THREE.Vector3().crossVectors(pl.n, N).normalize(); N.crossVectors(U, pl.n).normalize().multiplyScalar(Math.sign(N.dot(mid(x => x.a <= lo).sub(mid(x => x.a >= hi)))) || 1);
+      const pts = pl.t.flatMap(x => x.p), us = pts.map(q => q.dot(U)), n0 = Math.min(...pts.map(q => q.dot(N))), u0 = Math.min(...us), len = Math.max(...us) - u0;
+      if (len < 0.02) continue;
+      const W = pl.n.clone(), P = U.clone().multiplyScalar(u0).addScaledVector(W, pl.d).addScaledVector(N, n0);
+      const c = src.c.clone(), top = Math.max(c.r, c.g, c.b) || 1; c.setRGB(...[c.r, c.g, c.b].map(v => (v / top) ** 1.7));
+      const bar = new THREE.Mesh(new THREE.PlaneGeometry(len, 0.011), new THREE.MeshBasicMaterial({ color:c.clone().lerp(new THREE.Color(1, 1, 1), 0.6), toneMapped:false, side:THREE.DoubleSide }));
+      bar.userData.openMark = true; bar.raycast = () => {};
+      bar.matrixAutoUpdate = false; bar.matrix.makeBasis(U, W, N).setPosition(P.clone().addScaledVector(U, len / 2).addScaledVector(N, 0.0008)).premultiply(new THREE.Matrix4().makeScale(1 / scale, 1 / scale, 1 / scale)); model.add(bar);
+      leds.push({ own, bar, P, U, W, N, c, len, reach:3, w0:3, w1:3, end:3 });
+    }
+  }
+  const btn = $('ledBtn'); btn.style.display = leds.length ? '' : 'none';
+  if (!leds.length) return;
+  // how far each strip can shine before a board or a wall
+  const solid = []; model.traverse(o => { if (isSolid(o) && isShown(o) && !matsOf(o).every(isGlass)) solid.push(o); });
+  model.updateMatrixWorld(true);
+  const rc = new THREE.Raycaster(), far = (l, u, n, D) => {
+    const o = l.P.clone().addScaledVector(l.U, u).addScaledVector(l.N, n).divideScalar(scale).applyMatrix4(model.matrixWorld);
+    rc.set(o, D.clone().transformDirection(model.matrixWorld)); rc.far = 3; const h = rc.intersectObjects(solid, false)[0]; return h ? h.distance : 3; };
+  for (const l of leds) {
+    l.reach = Math.max(...[0.15, 0.5, 0.85].map(k => far(l, l.len * k, 0.004, l.N))) + 0.01;
+    const deep = [0.03, Math.min(0.25, l.reach * 0.6)], minus = l.W.clone().negate(), back = l.U.clone().negate();
+    l.w0 = Math.max(...deep.map(n => far(l, l.len / 2, n, minus))) + 0.01; l.w1 = Math.max(...deep.map(n => far(l, l.len / 2, n, l.W))) + 0.01;
+    l.end = Math.max(...deep.map(n => Math.max(far(l, l.len - 0.02, n, l.U), far(l, 0.02, n, back)))) + 0.01;
+  }
+}
+function stepLeds() {
+  let on = leds.filter(l => l.bar.visible = isShown(l.own));
+  if (on.length) {
+    const mv = new THREE.Matrix4().multiplyMatrices(camera.matrixWorldInverse, model.matrixWorld), s = 1 / model.scale.x, at = l => l.P.clone().addScaledVector(l.U, l.len / 2).multiplyScalar(s).applyMatrix4(mv);
+    if (on.length > LED_MAX) on = on.map(l => [at(l).length(), l]).sort((a, b) => a[0] - b[0]).slice(0, LED_MAX).map(x => x[1]);
+    const V = ledU.ledV.value, dir = v => v.clone().transformDirection(mv);
+    on.forEach((l, i) => { const p = l.P.clone().multiplyScalar(s).applyMatrix4(mv), u = dir(l.U), w = dir(l.W), n = dir(l.N);
+      V[i*5].set(p.x, p.y, p.z, l.len); V[i*5+1].set(u.x, u.y, u.z, l.w0); V[i*5+2].set(w.x, w.y, w.z, l.w1); V[i*5+3].set(n.x, n.y, n.z, l.reach); V[i*5+4].set(l.c.r, l.c.g, l.c.b, l.end); });
+  }
+  ledU.ledN.value = on.length; ledU.ledK.value = ledDim ? 0.9 : 0.28;
+  renderer.toneMappingExposure = (pi === 0 ? 1.4 : 0.9) * (ledDim && leds.length ? 0.3 : 1);
 }
 
 // ---------- Uniform colour styles (body one colour, edge banding another, glass kept) ----------
@@ -792,6 +883,7 @@ function updateUndo() {
   b.textContent = '↩ Буцааж гаргах' + (n > 1 ? ' (' + n + ')' : '');
   if (typeof layoutPlaceBtn === 'function' && centerMode()) layoutPlaceBtn();
 }
+$('ledBtn').onclick = () => { ledDim = !ledDim; $('ledBtn').classList.toggle('on', ledDim); };
 $('undoHide').onclick = () => { const o = hiddenByTap.pop(); if (o) o.visible = true; updateUndo(); };
 function nameOf(o) {
   const om = styleCache?.orig.get(o)?.mat ?? o.material;
@@ -1957,11 +2049,11 @@ addEventListener('resize', () => {
   renderer.setSize(innerWidth, innerHeight);
   openMats.forEach(m => m.resolution.set(innerWidth, innerHeight));
 });
-renderer.setAnimationLoop(() => { if (pendingThumbId && model) captureThumb(); stepDoors(); if (focusHit) focusMat.emissiveIntensity = 0.3 + 0.25 * Math.sin(performance.now() / 260); controls.update(); centerTick(); updateOverlay(); renderer.render(scene, camera); renderLoupe(); });
+renderer.setAnimationLoop(() => { if (pendingThumbId && model) captureThumb(); stepDoors(); if (focusHit) focusMat.emissiveIntensity = 0.3 + 0.25 * Math.sin(performance.now() / 260); controls.update(); centerTick(); updateOverlay(); camera.updateMatrixWorld(); stepLeds(); renderer.render(scene, camera); renderLoupe(); });
 </script>
 <script>
 // ---- app version: shown in the header; a note pops up once after each update ----
-const APP_VERSION = '1.40';
+const APP_VERSION = '1.42';
 document.getElementById('ver').textContent = 'Шинэчлэл ' + APP_VERSION;
 try {
   const prev = localStorage.getItem('appVersion');
