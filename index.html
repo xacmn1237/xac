@@ -188,7 +188,6 @@
   <button id="dimmode">📐 Дотор хэмжээ</button>
   <button id="boxmode">📦 Box хэмжээ</button>
   <button id="openmode">🚪 Нээж хаах</button>
-  <button id="ledBtn" style="display:none">💡 Гэрэл</button>
   <button id="doors">Хаалга нуух</button>
   <button id="hidemode">Дарж нуух</button>
   <button id="undoHide" style="display:none">↩ Буцааж гаргах</button>
@@ -583,7 +582,7 @@ function edgeColours(root, xml) {
 // where it shines: the light itself is worked out on every surface around it, inside the box that walls and boards leave open.
 const LED_MAX = 16;   // shortcut: the nearest 16 strips shine at once, raise it if a phone can take more
 const ledU = { ledN:{ value:0 }, ledK:{ value:1 }, ledV:{ value:Array.from({ length:LED_MAX * 5 }, () => new THREE.Vector4()) } };
-let leds = [], ledDim = false;
+let leds = [];
 THREE.Material.prototype.onBeforeCompile = function (sh) {
   if (!sh.fragmentShader.includes('#include <lights_fragment_end>')) return;
   Object.assign(sh.uniforms, ledU);
@@ -592,10 +591,10 @@ THREE.Material.prototype.onBeforeCompile = function (sh) {
     for (int i = 0; i < ${LED_MAX}; i++) { if (i >= ledN) break;
       vec4 P = ledV[i*5], U = ledV[i*5+1], W = ledV[i*5+2], N = ledV[i*5+3], C = ledV[i*5+4];   // xyz + length, side -, side +, reach, end room
       vec3 d = -vViewPosition - P.xyz; float u = dot(d, U.xyz), w = dot(d, W.xyz), n = dot(d, N.xyz);
-      if (n < 0.0 || n > N.w || w < -U.w || w > W.w || u < -C.w || u > P.w + C.w) continue;
+      if (n < -0.004 || n > N.w || w < -U.w || w > W.w || u < -C.w || u > P.w + C.w) continue;
       float q = length(vec2(w, n)), e = q + 0.03;
       vec3 l = P.xyz + U.xyz * clamp(u, 0.0, P.w) + vViewPosition; l /= max(length(l), 1e-4);
-      float f = (atan((P.w - u) / e) + atan(u / e)) / e * (0.25 + 0.75 * n / max(q, 1e-4)) * max(dot(normal, l) * 0.85 + 0.15, 0.0) * smoothstep(1.8, 0.5, q);
+      float f = (atan((P.w - u) / e) + atan(u / e)) / e * (0.25 + 0.75 * max(n, 0.0) / max(q, 1e-4)) * max(dot(normal, l) * 0.85 + 0.15, 0.0) * smoothstep(0.55, 0.05, q);
       reflectedLight.directDiffuse += diffuseColor.rgb * C.rgb * f * ledK;
     }`);
 };
@@ -632,7 +631,6 @@ function buildLeds() {
       leds.push({ own, bar, P, U, W, N, c, len, reach:3, w0:3, w1:3, end:3 });
     }
   }
-  const btn = $('ledBtn'); btn.style.display = leds.length ? '' : 'none';
   if (!leds.length) return;
   // how far each strip can shine before a board or a wall
   const solid = []; model.traverse(o => { if (isSolid(o) && isShown(o) && !matsOf(o).every(isGlass)) solid.push(o); });
@@ -656,8 +654,7 @@ function stepLeds() {
     on.forEach((l, i) => { const p = l.P.clone().multiplyScalar(s).applyMatrix4(mv), u = dir(l.U), w = dir(l.W), n = dir(l.N);
       V[i*5].set(p.x, p.y, p.z, l.len); V[i*5+1].set(u.x, u.y, u.z, l.w0); V[i*5+2].set(w.x, w.y, w.z, l.w1); V[i*5+3].set(n.x, n.y, n.z, l.reach); V[i*5+4].set(l.c.r, l.c.g, l.c.b, l.end); });
   }
-  ledU.ledN.value = on.length; ledU.ledK.value = ledDim ? 0.9 : 0.28;
-  renderer.toneMappingExposure = (pi === 0 ? 1.4 : 0.9) * (ledDim && leds.length ? 0.3 : 1);
+  ledU.ledN.value = on.length; ledU.ledK.value = 0.28;
 }
 
 // ---------- Uniform colour styles (body one colour, edge banding another, glass kept) ----------
@@ -883,7 +880,6 @@ function updateUndo() {
   b.textContent = '↩ Буцааж гаргах' + (n > 1 ? ' (' + n + ')' : '');
   if (typeof layoutPlaceBtn === 'function' && centerMode()) layoutPlaceBtn();
 }
-$('ledBtn').onclick = () => { ledDim = !ledDim; $('ledBtn').classList.toggle('on', ledDim); };
 $('undoHide').onclick = () => { const o = hiddenByTap.pop(); if (o) o.visible = true; updateUndo(); };
 function nameOf(o) {
   const om = styleCache?.orig.get(o)?.mat ?? o.material;
@@ -2053,7 +2049,7 @@ renderer.setAnimationLoop(() => { if (pendingThumbId && model) captureThumb(); s
 </script>
 <script>
 // ---- app version: shown in the header; a note pops up once after each update ----
-const APP_VERSION = '1.42';
+const APP_VERSION = '1.43';
 document.getElementById('ver').textContent = 'Шинэчлэл ' + APP_VERSION;
 try {
   const prev = localStorage.getItem('appVersion');
