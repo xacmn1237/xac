@@ -381,6 +381,7 @@ function skpMoves(scene, file, unzipSync) {
       const at = kids(g[0], g[1], 0x6842)[0], geo = kids(g[0], g[1], 0x6A42)[0];
       const say = at && txt(...at);
       if (!at || !geo || geo[1] - geo[0] < 64 || !say.includes('door_symbol')) continue;
+      lines.turned = say.includes('tip_handle') || lines.turned;   // since plugin 1.98.858 the V's tip points at the handle
       lines.fold = say.includes('fold_up') ? 'up' : say.includes('fold_low') ? 'low' : lines.fold;
       const f = Array.from({ length: 8 }, (_, i) => v.getFloat64(geo[0] + i * 8, true));
       lines.push([f[6], f[7]].map(t => { const q = [0, 1, 2].map(i => (f[i] + f[i + 3] * t) * 0.0254); return [q[0], q[2], -q[1]]; }));
@@ -401,11 +402,12 @@ function skpMoves(scene, file, unzipSync) {
   const out = [], I = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
   const push = (n, m, mv) => { const [a, b] = box(n, m); if (a[0] > b[0]) return;
     out.push([[...su(a.map((x, i) => (x + b[i]) / 2)), (b[0] - a[0]) * 1000, (b[2] - a[2]) * 1000, (b[1] - a[1]) * 1000], mv]); };
-  const swing = (n, m, ls) => {   // the V's tip is on the hinge edge, the marked face is the front
+  const swing = (n, m, ls) => {   // the marked face is the front; the hinge is under the V's tip, or under its open end when turned
     const [a, b] = box(n, I), sz = sub(b, a); if (sz[0] < 0) return null;
     const pts = ls.flat(), sp = [0, 1, 2].map(k => Math.max(...pts.map(q => q[k])) - Math.min(...pts.map(q => q[k])));
     const nx = sp.indexOf(Math.min(...sp)); let tip = null, best = 0.005;
     for (const p of ls[0]) for (const q of ls[1]) { const e = len(sub(p, q)); if (e < best) { best = e; tip = p; } }
+    if (ls.turned && (tip || ls.fold)) { const far = l => !tip || len(sub(l[0], tip)) < len(sub(l[1], tip)) ? l[1] : l[0], p = far(ls[0]), q = far(ls[1]); tip = p.map((x, i) => (x + q[i]) / 2); }
     if (!tip) return null;   // an X: a drawer
     const [k, side, r] = [0, 1, 2].filter(i => i !== nx).flatMap(i => { const t = (tip[i] - a[i]) / (sz[i] || 1); return [[i, 0, Math.abs(t)], [i, 1, Math.abs(1 - t)]]; }).sort((x, y) => x[2] - y[2])[0];
     if (r > 0.2) return null;
@@ -2096,7 +2098,7 @@ renderer.setAnimationLoop(() => { if (pendingThumbId && model) captureThumb(); s
 </script>
 <script>
 // ---- app version: shown in the header; a note pops up once after each update ----
-const APP_VERSION = '1.46';
+const APP_VERSION = '1.47';
 document.getElementById('ver').textContent = 'Шинэчлэл ' + APP_VERSION;
 try {
   const prev = localStorage.getItem('appVersion');
