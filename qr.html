@@ -52,6 +52,18 @@
 
   <div class="grid">
     <div>
+    <div class="card" id="sendCard" style="display:none;margin-bottom:14px">
+      <div class="tag">Шууд илгээх</div>
+      <h3 style="margin:0 0 8px;font-size:16px">📤 SketchUp файлаа сонгоод линк, QR авна</h3>
+      <label class="file"><input type="file" id="sfile" accept=".skp" hidden><span id="sfileTxt"><b>.skp файл сонгох</b></span></label>
+      <label for="sname">Нэр (QR зураг дээр бичигдэж, захиалагчид харагдана)</label>
+      <input type="text" id="sname" placeholder="жишээ: Бат — гал тогооны шүүгээ">
+      <div class="row"><button class="p" id="sgo" disabled>📤 Илгээж линк авах</button><a class="btn" href="./">← Харагч</a></div>
+      <progress id="sbar" max="1" value="0" style="display:none;width:100%;margin-top:12px"></progress>
+      <div class="link" id="sstat" role="status"></div>
+      <div class="row" id="sdone" style="display:none"><button class="p dl" disabled>⬇ QR зураг татах</button><button class="copy" disabled>🔗 Холбоос хуулах</button><a class="btn test" target="_blank" rel="noopener">👁 Шалгах</a></div>
+      <div class="note">Линктэй хүн бүр загварыг харна. Хаахдаа Drive дээрх <b>OyuGunXac 3D</b> хавтаснаас устгана.</div>
+    </div>
     <div class="card" id="driveCard">
       <div class="tag">Google Drive — зөвлөж байна</div>
       <div class="step"><div class="num">1</div><div style="flex:1">
@@ -76,6 +88,19 @@
         <div class="note">Захиалга дууссаны дараа Drive дээр хуваалцахаа болиход (<b>Restricted</b>) QR код ажиллахаа болино.</div>
       </div></div>
     </div>
+
+    <details class="card" id="pairCard" style="margin-top:14px">
+      <summary style="font-weight:700;cursor:pointer">Утсаа холбох: утаснаасаа шууд илгээдэг болгох (нэг удаа)</summary>
+      <p class="link">Үүнийг SketchUp-тай компьютер дээрээ хийнэ. SketchUp-ийн <b>Утсанд илгээх</b> → <b>Тохиргоо</b> цонхыг нээнэ.</p>
+      <label for="pcode">1. «Код хуулах» дарж, хуулсан кодоо энд буулгана</label>
+      <input type="text" id="pcode" autocomplete="off">
+      <label for="purl">2. Тэр цонхны хамгийн доорх Web app URL-ийг энд буулгана</label>
+      <input type="text" id="purl" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec">
+      <div class="row"><button class="p" id="pgo">Шалгаад QR гаргах</button></div>
+      <div class="link" id="pstat" role="status"></div>
+      <canvas id="pqr" style="display:none;width:260px;max-width:100%;margin-top:12px"></canvas>
+      <div class="note">Энэ QR бол таны Drive руу илгээх түлхүүр. Зөвхөн өөрийн утсаар уншуулна, хэнд ч бүү явуулаарай.</div>
+    </details>
 
     <details class="card" id="ghCard" style="margin-top:14px">
       <summary style="font-weight:700;cursor:pointer">Өөр арга: GitHub-ийн models хавтсанд хадгалах</summary>
@@ -384,6 +409,94 @@ document.querySelectorAll('.copy').forEach(b => b.onclick = async () => {
   catch { prompt('Холбоос:', link()); }
 });
 suggest();
+
+// ---------- Send a .skp to the owner's Drive through the same Apps Script as the plugin's «Утсанд илгээх» (send.rb / send_script.txt) ----------
+// The script's address and key stay in this browser's storage only. The page itself must never contain them.
+const SEND = 'ogxSend', CHUNK = 2 * 1048576;
+const goodPair = p => !!p && /^https:\/\/script\.google\.com\/[\w./-]+\/exec$/.test(p.url) && /^[0-9a-f]{32}$/.test(p.key);
+const getPair = () => { try { const p = JSON.parse(localStorage.getItem(SEND)); return goodPair(p) ? p : null; } catch { return null; } };
+const showSend = () => { $('sendCard').style.display = getPair() ? 'block' : 'none'; };
+async function post(pair, o, tries = 3) {
+  let t;
+  try { t = await (await fetch(pair.url, { method: 'POST', body: JSON.stringify({ ...o, key: pair.key }) })).text(); }
+  catch (e) {
+    if (tries > 1) { await new Promise(ok => setTimeout(ok, 1500)); return post(pair, o, tries - 1); }
+    throw new Error('Холбогдсонгүй. Интернэтээ шалгаад дахин оролдоно уу.');
+  }
+  let j; try { j = JSON.parse(t); } catch { throw new Error('Скрипт буруу хариу өглөө. "Who has access" нь Anyone байгаа эсэхийг шалгана уу.'); }
+  if (j.error) throw new Error(j.error);
+  return j;
+}
+const b64 = blob => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.slice(r.result.indexOf(',') + 1)); r.onerror = () => no(new Error('Файлыг уншиж чадсангүй')); r.readAsDataURL(blob); });
+
+let sfile = null, sending = false;
+function pickSend(f) {
+  if (!f || sending) return;
+  if (!/\.skp$/i.test(f.name)) { $('sstat').textContent = 'Зөвхөн .skp файл илгээнэ'; return; }
+  sfile = f; $('sfileTxt').textContent = f.name + ' (' + (f.size / 1048576).toFixed(1) + ' MB)';
+  $('sname').value = f.name.replace(/\.skp$/i, ''); $('sgo').disabled = false; $('sstat').textContent = ''; $('sdone').style.display = 'none';
+}
+$('sfile').onchange = e => { pickSend(e.target.files[0]); e.target.value = ''; };
+$('sgo').onclick = async () => {
+  const pair = getPair(), f = sfile, name = $('sname').value.trim() || 'Загвар';
+  if (!pair || !f || sending) return;
+  sending = true; $('sgo').disabled = true; $('sdone').style.display = 'none'; $('sbar').value = 0; $('sbar').style.display = 'block';
+  let lock = null; try { lock = await navigator.wakeLock.request('screen'); } catch {}   // the upload stops when the phone goes to sleep
+  try {
+    const gen = Date.now().toString(36), parts = Math.ceil(f.size / CHUNK);
+    $('sstat').textContent = 'Илгээж байна… дэлгэцээ бүү унтраагаарай';
+    const { folder } = await post(pair, { act: 'start', name });
+    for (let i = 0; i < parts; i++) {
+      await post(pair, { act: 'part', folder, gen, i, data: await b64(f.slice(i * CHUNK, (i + 1) * CHUNK)) });
+      $('sbar').value = (i + 1) / parts; $('sstat').textContent = 'Илгээж байна… ' + Math.round((i + 1) / parts * 100) + '% · дэлгэцээ бүү унтраагаарай';
+    }
+    await post(pair, { act: 'end', folder, gen, info: { name, size: f.size, parts, panels: [] } });
+    $('ghCard').open = false; mode = 'drive'; driveId = folder; driveName = name; $('dcust').value = name; $('dlink').value = ''; $('dstat').textContent = ''; render();
+    $('sstat').textContent = '✅ Илгээгдлээ. Линк, QR бэлэн.'; $('sdone').style.display = 'flex';
+  } catch (e) { $('sstat').textContent = '❌ Илгээж чадсангүй: ' + e.message; }
+  finally { sending = false; $('sgo').disabled = false; $('sbar').style.display = 'none'; if (lock) lock.release().catch(() => {}); }
+};
+addEventListener('beforeunload', e => { if (sending) e.preventDefault(); });
+
+// connect: on the computer from the plugin's window, then the phone reads the QR
+const pairLink = p => appBase + 'qr.html#send=' + encodeURIComponent(p.key + '|' + p.url);
+$('pgo').onclick = async () => {
+  const t = $('pcode').value, pair = { key: (t.match(/KEY = '([0-9a-f]{32})'/) || t.match(/^\s*([0-9a-f]{32})\s*$/) || [])[1], url: $('purl').value.trim() };
+  $('pqr').style.display = 'none';
+  if (!pair.key) { $('pstat').textContent = '❌ Код буруу байна. «Код хуулах» товчоор дахин хуулна уу.'; return; }
+  if (!goodPair(pair)) { $('pstat').textContent = '❌ URL нь https://script.google.com/ -оор эхэлж /exec -ээр төгсөх ёстой.'; return; }
+  $('pgo').disabled = true; $('pstat').textContent = 'Шалгаж байна…';
+  try {
+    await post(pair, { act: 'ping' });
+    localStorage.setItem(SEND, JSON.stringify(pair)); $('pcode').value = $('purl').value = ''; showSend();
+    const m = qrMatrix(pairLink(pair)), c = $('pqr'), n = m.length + 8, g = c.getContext('2d'); c.width = c.height = n * 6;
+    g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.fillStyle = '#000';
+    m.forEach((row, y) => row.forEach((d, x) => { if (d) g.fillRect((x + 4) * 6, (y + 4) * 6, 6, 6); }));
+    c.style.display = 'block';
+    $('pstat').textContent = '✅ Холбогдлоо. Одоо утсан дээрээ 3D харагчаа нээж, 📷 Стикер товчоор энэ QR-ыг уншуулна.';
+  } catch (e) { $('pstat').textContent = '❌ ' + e.message; }
+  finally { $('pgo').disabled = false; }
+};
+async function openHash() {
+  const h = location.hash; if (h.length < 2) return;
+  history.replaceState(null, '', location.pathname);   // the key must not stay in the address bar or history
+  if (h === '#setup') { $('pairCard').open = true; $('pairCard').scrollIntoView(); }
+  if (h.startsWith('#send=')) {
+    let p; try { const [key, url] = decodeURIComponent(h.slice(6)).split('|'); p = { key, url }; } catch {}
+    if (!goodPair(p)) { alert('Холбох QR буруу байна'); return; }
+    // a stranger's link must not quietly redirect the models to a stranger's Drive
+    if (confirm('Энэ утаснаас загвар илгээдэг болгох уу?\n\nЗөвхөн өөрийн компьютер дээр гаргасан QR бол «OK» дарна уу.')) { localStorage.setItem(SEND, JSON.stringify(p)); showSend(); $('sstat').textContent = '✅ Утас холбогдлоо. Файлаа сонгоод илгээнэ үү.'; }
+  }
+  if (h === '#last' && getPair()) try {   // the model just opened in the viewer (its recent files list)
+    const db = await new Promise((ok, no) => { const r = indexedDB.open('uzegch-recent', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('files', { keyPath: 'id' });   // same as index.html
+      r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+    const all = await new Promise((ok, no) => { const r = db.transaction('files').objectStore('files').getAll(); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+    const last = all.sort((a, b) => b.date - a.date)[0], f = last && last.files.find(x => /\.skp$/i.test(x.name));
+    if (f) pickSend(new File([f.blob], f.name));
+  } catch (e) { console.warn('recent file not read', e); }
+}
+showSend(); openHash(); addEventListener('hashchange', openHash);
 </script>
 </body>
 </html>

@@ -173,6 +173,7 @@
   <label class="btn primary" for="file">Нээх</label>
   <button id="recentBtn">🕘 Сүүлийн</button>
   <button id="scanBtn">📷 Стикер</button>
+  <button id="sendBtn" style="display:none">📤 Линк, QR</button>
   <button id="measure">📏 Хэмжих</button>
   <button id="munit">Нэгж: мм</button>
   <button id="mclear">Арилгах</button>
@@ -1905,6 +1906,8 @@ async function scanStart() {
 async function scanHit(t) {
   if (t === scanLast && Date.now() - scanAt < 4000) { scanAt = Date.now(); return; }   // the same label is still in front of the camera
   scanLast = t; scanAt = Date.now();
+  const pair = new URL('qr.html#send=', location.href).href;   // qr.html's "connect this phone" code: that page asks before it saves anything
+  if (t.startsWith(pair)) { scanStop(); location.href = t; return; }
   const at = t.indexOf('?'), q = new URLSearchParams(at < 0 ? '' : t.slice(at + 1));
   if (!q.get('d')) { scanSay(/Деталь:/.test(t) ? '3D холбоосгүй хуучин стикер' : 'Манай стикер биш байна'); return; }
   if (navigator.vibrate) navigator.vibrate(60);
@@ -1919,6 +1922,9 @@ async function showLabel(q) {
 }
 $('scanBtn').onclick = () => $('scan').style.display === 'block' ? scanStop() : scanStart();
 $('scanX').onclick = scanStop;
+// only on a phone connected to the owner's Drive (qr.html): send the open model and get its link and QR
+try { if (localStorage.getItem('ogxSend')) $('sendBtn').style.display = 'flex'; } catch {}
+$('sendBtn').onclick = () => { location.href = 'qr.html#last'; };
 $('fNext').onclick = scanStart;
 $('scanF').onsubmit = e => {
   e.preventDefault(); const n = +($('scanN').value.match(/\d+/) || [])[0], p = curPanels.find(x => x[0] === n);
@@ -2117,7 +2123,7 @@ trackVisit(); addEventListener('visibilitychange', trackVisit);
 </script>
 <script>
 // ---- app version: shown in the header; a note pops up once after each update ----
-const APP_VERSION = '1.51';
+const APP_VERSION = '1.52';
 document.getElementById('ver').textContent = 'Шинэчлэл ' + APP_VERSION;
 try {
   const prev = localStorage.getItem('appVersion');
