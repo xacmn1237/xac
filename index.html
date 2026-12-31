@@ -1853,6 +1853,8 @@ async function openDrive(q) {
       const name = (info.name || 'model') + (MODEL_RE.test(info.name || '') ? '' : '.skp');
       got = { file: new File([await driveFile('https://www.googleapis.com/drive/v3/files/' + id, info)], name), panels: [] };
     }
+    // &demo=1: an advert's link must not show whose design it is (title, recent files)
+    if (q.get('demo') === '1') got.file = new File([got.file], 'Жишээ загвар' + got.file.name.match(MODEL_RE)[0]);
     const was = model;
     const mv = got.panels.filter(p => p[1] === '#door').map(p => [p[2], p[3]]);
     await openFiles(mv.length ? [got.file, new File([JSON.stringify(mv)], 'doors.json')] : [got.file]);
@@ -2115,7 +2117,7 @@ trackVisit(); addEventListener('visibilitychange', trackVisit);
 </script>
 <script>
 // ---- app version: shown in the header; a note pops up once after each update ----
-const APP_VERSION = '1.49';
+const APP_VERSION = '1.50';
 document.getElementById('ver').textContent = 'Шинэчлэл ' + APP_VERSION;
 try {
   const prev = localStorage.getItem('appVersion');
