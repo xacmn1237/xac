@@ -351,6 +351,7 @@ function setModel(obj, name, ext) {
   }});
   buildLeds(); styleCache = null; addOutlines(); applyWire(); frame(); applyStyle();
   $('empty').style.display = 'none'; $('name').textContent = name; msg('');
+  track('model-' + ext, 'Загвар нээсэн (.' + ext + ')', true);
 }
 
 function applyWire() {
@@ -2097,8 +2098,24 @@ addEventListener('resize', () => {
 renderer.setAnimationLoop(() => { if (pendingThumbId && model) captureThumb(); stepDoors(); if (focusHit) focusMat.emissiveIntensity = 0.3 + 0.25 * Math.sin(performance.now() / 260); controls.update(); centerTick(); updateOverlay(); camera.updateMatrixWorld(); stepLeds(); renderer.render(scene, camera); renderLoupe(); });
 </script>
 <script>
+// ---- visitor counter (oyugunxac.goatcounter.com): sends only the page or event name and the screen width, never file names or links ----
+function track(path, title, event) {
+  if (!location.hostname.endsWith('.github.io') && !window.OGXNative) return;
+  const q = new URLSearchParams({ p: path, t: title, s: screen.width, rnd: Math.random().toString(36).slice(2, 7) });
+  if (event) { q.set('e', 'true'); q.set('ns', 'true'); }   // ns: count every opened model, not once per person
+  try { navigator.sendBeacon('https://oyugunxac.goatcounter.com/count?' + q); } catch {}
+}
+let trackedDay = '';
+function trackVisit() {   // an installed app can stay open for days: count it again on a new day
+  const day = new Date().toDateString();
+  if (document.hidden || day === trackedDay) return;
+  trackedDay = day; track('/xac/', '3D харагч нээсэн');
+}
+trackVisit(); addEventListener('visibilitychange', trackVisit);
+</script>
+<script>
 // ---- app version: shown in the header; a note pops up once after each update ----
-const APP_VERSION = '1.47';
+const APP_VERSION = '1.48';
 document.getElementById('ver').textContent = 'Шинэчлэл ' + APP_VERSION;
 try {
   const prev = localStorage.getItem('appVersion');
