@@ -50,7 +50,7 @@
   #recentBox { pointer-events:auto; width:min(560px, 94vw); margin-top:10px; }
   #recentBox .rtitle { font-size:13px; font-weight:700; color:#5d6673; text-align:left; margin:0 4px 6px; }
   .rrow { display:flex; gap:10px; overflow-x:auto; padding:2px 4px 8px; scroll-snap-type:x mandatory; }
-  .rcard { flex:none; width:128px; background:#fff; border-radius:12px; box-shadow:0 2px 8px rgba(0,0,0,.12); overflow:hidden;
+  .rcard { display:block; flex:none; width:128px; background:#fff; border-radius:12px; box-shadow:0 2px 8px rgba(0,0,0,.12); overflow:hidden;
     cursor:pointer; text-align:left; scroll-snap-align:start; position:relative; border:0; padding:0; font:inherit; color:#1d2730; }
   .rcard .th { width:100%; height:88px; background:#eef1f3 center/cover no-repeat; display:grid; place-items:center; font-size:30px; }
   .rcard .nm { font-size:12px; font-weight:700; padding:6px 8px 0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -2117,7 +2117,7 @@ trackVisit(); addEventListener('visibilitychange', trackVisit);
 </script>
 <script>
 // ---- app version: shown in the header; a note pops up once after each update ----
-const APP_VERSION = '1.50';
+const APP_VERSION = '1.51';
 document.getElementById('ver').textContent = 'Шинэчлэл ' + APP_VERSION;
 try {
   const prev = localStorage.getItem('appVersion');
