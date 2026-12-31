@@ -84,7 +84,7 @@
   #empty label { pointer-events:auto; padding:14px 22px; font-size:15px; }
   #installBtn { pointer-events:auto; border:2px solid var(--acc); color:var(--acc); padding:12px 20px; font-size:15px; font-weight:600; }
   body.light #installBtn { background:#fff; }
-  #msg { position:fixed; top:98px; left:50%; transform:translateX(-50%); background:var(--panel); padding:10px 14px;
+  #msg { position:fixed; top:110px; left:50%; transform:translateX(-50%); background:var(--panel); padding:10px 14px;
     border-radius:10px; font-size:13px; display:none; max-width:90%; text-align:center; }
   #drop { position:fixed; inset:10px; border:2px dashed var(--acc); border-radius:16px; display:none; pointer-events:none; }
   input[type=file] { display:none; }
@@ -128,8 +128,8 @@
   #scan input { flex:1; min-width:0; border:1px solid #cfd6de; border-radius:8px; padding:8px; font:inherit; font-size:16px; background:#fff; color:#1d2730; }
   #scan button { color:#1d2730; background:#eef1f4; padding:8px 11px; }
   #scan .x { position:absolute; right:14px; top:14px; border-radius:50%; width:34px; height:34px; padding:0; justify-content:center; background:rgba(255,255,255,.92); }
-  #hint { position:fixed; top:56px; left:50%; transform:translateX(-50%); background:var(--panel); padding:8px 12px;
-    border-radius:10px; font-size:13px; color:var(--mute); display:none; white-space:nowrap; }
+  #hint { position:fixed; top:56px; left:50%; transform:translateX(-50%); width:max-content; max-width:calc(100vw - 24px); background:var(--panel); padding:8px 12px;
+    border-radius:10px; font-size:13px; color:var(--mute); display:none; text-align:center; }
   select { background:#2a3039; color:var(--fg); border:0; border-radius:8px; padding:8px; font:inherit; font-size:13px; }
   .sep { width:1px; background:rgba(255,255,255,.12); margin:6px 2px; flex:none; align-self:stretch; }
 </style>
@@ -2115,7 +2115,7 @@ trackVisit(); addEventListener('visibilitychange', trackVisit);
 </script>
 <script>
 // ---- app version: shown in the header; a note pops up once after each update ----
-const APP_VERSION = '1.48';
+const APP_VERSION = '1.49';
 document.getElementById('ver').textContent = 'Шинэчлэл ' + APP_VERSION;
 try {
   const prev = localStorage.getItem('appVersion');
