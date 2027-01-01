@@ -319,6 +319,25 @@ function frame() {
 
 // doors.json: [[centre x,y,z, size x,y,z], [0, pivot, axis, degrees] | [1, shift]] in SketchUp millimetres, Z up
 let nextDoors = null, nextDoorsFile = null;
+// A front with an X and the pull-out right behind it move together, as far as the pull-out goes: they get the same third value.
+// shortcut: axis-aligned boxes, so a cabinet standing at an angle keeps them apart; send exact corners if that matters
+function linkPulls(list) {
+  const hw = list.filter(e => e[2] > 0 && e[1][0] === 1 && Math.abs(e[1][3]) < 1), len = e => Math.hypot(...e[1].slice(1, 4));
+  for (const f of list) {
+    if (f[2] > 0 || f[1][0] !== 1) continue;
+    const a = f[0], l = hw.filter(h => {
+      const b = h[0], v = h[1], k = Math.abs(v[1]) > Math.abs(v[2]) ? 0 : 1, gap = Math.abs(a[k] - b[k]) - (a[k + 3] + b[k + 3]) / 2;
+      const cover = i => Math.min(a[i] + a[i + 3] / 2, b[i] + b[i + 3] / 2) - Math.max(a[i] - a[i + 3] / 2, b[i] - b[i + 3] / 2) > 0.6 * b[i + 3];
+      return f[1][k + 1] * v[k + 1] > 0 && a[k + 3] < 200 && gap > -45 && gap < 80 && cover(1 - k) && cover(2);
+    });
+    if (!l.length) continue;
+    const mv = l.reduce((x, y) => len(y) < len(x) ? y : x)[1], k = Math.abs(mv[1]) > Math.abs(mv[2]) ? 0 : 1;
+    if ((a[k] - l[0][0][k]) * mv[k + 1] > 0) { f[1] = mv; l.forEach(h => { h[1] = mv; }); }   // saved open: each already has its own way back
+    const ids = l.map(h => h[2]); f[2] = ids[0];
+    list.forEach(e => { if (ids.includes(e[2])) e[2] = ids[0]; });
+  }
+  return list.filter(e => e[2] !== 0);
+}
 function setModel(obj, name, ext) {
   if (model) scene.remove(model);
   clearFocus();
@@ -366,7 +385,8 @@ const OPENSKP_URL = 'https://cdn.jsdelivr.net/npm/openskp@1.3.0/+esm';
 // (huge allocation, endless loop) the page stays responsive and we can stop it after a timeout.
 // The opening marks are guide lines, which OpenSKP skips in 2021+ files: read them straight from the file (model.dat records
 // 7C15 definition > 8813 > 9113 > 6942 guide: 6842 attributes, 6A42 point, direction, from, to) and work out how each door moves.
-// Gives [[box centre, size], [0, pivot, axis, degrees]] in SketchUp millimetres, like doors.json
+// Gives [[box centre, size], [0, pivot, axis, degrees]] in SketchUp millimetres, like doors.json. Cabinet hardware (pull-outs, pull-down
+// rails) carries its own movement; its parts get a third value, the item's number. 0 there = a front with an X (see linkPulls)
 const FFLATE_URL = 'https://cdn.jsdelivr.net/npm/fflate@0.8.2/+esm';
 function skpMoves(scene, file, unzipSync) {
   const u8 = new Uint8Array(file); let z = 0;
@@ -402,15 +422,15 @@ function skpMoves(scene, file, unzipSync) {
     n.children.forEach(c => grow(c, mul(m, c.matrix), b)); return b; };
   const box = (n, m) => grow(n, m, [[1e9, 1e9, 1e9], [-1e9, -1e9, -1e9]]);
   const out = [], I = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
-  const push = (n, m, mv) => { const [a, b] = box(n, m); if (a[0] > b[0]) return;
-    out.push([[...su(a.map((x, i) => (x + b[i]) / 2)), (b[0] - a[0]) * 1000, (b[2] - a[2]) * 1000, (b[1] - a[1]) * 1000], mv]); };
+  const push = (n, m, mv, hw) => { const [a, b] = box(n, m); if (a[0] > b[0]) return;
+    out.push([[...su(a.map((x, i) => (x + b[i]) / 2)), (b[0] - a[0]) * 1000, (b[2] - a[2]) * 1000, (b[1] - a[1]) * 1000], mv, ...(hw === undefined ? [] : [hw])]); };
   const swing = (n, m, ls) => {   // the marked face is the front; the hinge is under the V's tip, or under its open end when turned
     const [a, b] = box(n, I), sz = sub(b, a); if (sz[0] < 0) return null;
     const pts = ls.flat(), sp = [0, 1, 2].map(k => Math.max(...pts.map(q => q[k])) - Math.min(...pts.map(q => q[k])));
     const nx = sp.indexOf(Math.min(...sp)); let tip = null, best = 0.005;
     for (const p of ls[0]) for (const q of ls[1]) { const e = len(sub(p, q)); if (e < best) { best = e; tip = p; } }
     if (ls.turned && (tip || ls.fold)) { const far = l => !tip || len(sub(l[0], tip)) < len(sub(l[1], tip)) ? l[1] : l[0], p = far(ls[0]), q = far(ls[1]); tip = p.map((x, i) => (x + q[i]) / 2); }
-    if (!tip) return null;   // an X: a drawer
+    if (!tip) { const q = [0, 0, 0]; q[nx] = pts[0][nx] > (a[nx] + b[nx]) / 2 ? 0.35 : -0.35; return [1, ...su(sub(pt(m, q), pt(m, [0, 0, 0])))]; }   // an X: a drawer
     const [k, side, r] = [0, 1, 2].filter(i => i !== nx).flatMap(i => { const t = (tip[i] - a[i]) / (sz[i] || 1); return [[i, 0, Math.abs(t)], [i, 1, Math.abs(1 - t)]]; }).sort((x, y) => x[2] - y[2])[0];
     if (r > 0.2) return null;
     const mid = a.map((x, i) => (x + b[i]) / 2), front = tip[nx] > mid[nx], piv = [...mid], ax = [0, 0, 0], fr = [...mid];
@@ -428,17 +448,21 @@ function skpMoves(scene, file, unzipSync) {
     return Math.abs(f === 'low' ? p[1] - b[1] : q[1] - a[1]) < 0.02 && [0, 2].every(i => Math.abs(p[i] - a[i]) < 0.02 && Math.abs(q[i] - b[i]) < 0.02); }); };
   const find = (n, m, deep) => { const l = marks.get(n.definitionName); if (l) return swing(n, m, l);
     if (deep) for (const c of n.children) { const r = find(c, mul(m, c.matrix), deep - 1); if (r) return r; } return null; };
-  const walk = (n, pm, near = []) => {
-    const m = mul(pm, n.matrix), at = (n.attributeDictionaries || {}).PanelTools || {};
-    const plan = 'door_open_tr' in at && (String(at.door_open_plan).match(/-?\d+(\.\d+)?(e[-+]?\d+)?/gi) || []).map(Number);
-    const tr0 = plan && plan[0] === 1 && (String(at.door_open_tr).match(/-?\d+(\.\d+)?(e[-+]?\d+)?/gi) || []).map(Number);
+  const nums = v => (String(v).match(/-?\d+(\.\d+)?(e[-+]?\d+)?/gi) || []).map(Number);
+  const walk = (n, pm, near = [], no = 1) => {
+    const m = mul(pm, n.matrix), at = (n.attributeDictionaries || {}).PanelTools || {}, own = ((n.attributeDictionaries || {}).oyu_closet || {}).move;
+    let plan = 'door_open_tr' in at && nums(at.door_open_plan);
+    const tr0 = plan && plan[0] === 1 && nums(at.door_open_tr);
     const slid = v => v.reduce((s, x, i) => s + x * (n.matrix[12 + i] - [tr0[12], tr0[14], -tr0[13]][i] * 0.0254), 0) > dot(v, v) / 2;   // a copy of an open drawer keeps its marks
-    if (plan && plan.length >= 4 && !(tr0 && tr0.length === 16 && !slid([plan[1] * 0.0254, plan[3] * 0.0254, -plan[2] * 0.0254]))) {   // saved open: a tap closes it. The plan is in the parent's inches
+    const open = plan && plan.length >= 4 && !(tr0 && tr0.length === 16 && !slid([plan[1] * 0.0254, plan[3] * 0.0254, -plan[2] * 0.0254]));   // saved open: a tap closes it
+    if (!open) plan = own && nums(own);
+    if (plan && plan.length >= 4) {   // the plan is in the parent's inches
+      const hw = own ? no : undefined, back = open ? -1 : 1;
       const q = i => [plan[i] * 0.0254, plan[i + 2] * 0.0254, -plan[i + 1] * 0.0254], o = pt(pm, [0, 0, 0]);
-      if (plan[0] === 1) push(n, m, [1, ...su(sub(o, pt(pm, q(1))))]);
+      if (plan[0] === 1) push(n, m, [1, ...su(sub(pt(pm, q(1)), o), 1000 * back)], hw);
       else { const a = sub(pt(pm, q(4)), o), l = len(a), det = dot(cross(pm.slice(0, 3), pm.slice(4, 7)), pm.slice(8, 11));
         const hd = [...su(pt(pm, q(1))), ...su(a.map(x => x / l), 1)], deg = r => r * 180 / Math.PI * Math.sign(det);
-        push(n, m, plan[0] === 2 ? [2, ...hd, deg(plan[7]), ...su(pt(pm, q(8))), 1] : [0, ...hd, -deg(plan[7])]); }
+        push(n, m, plan[0] === 2 ? [2, ...hd, deg(plan[7]), ...su(pt(pm, q(8))), open ? 1 : 0] : [0, ...hd, back * deg(plan[7])], hw); }
       return;
     }
     if (/^Шургуулга \(/.test(n.name) && !/ (зүүн|баруун|урд|хойд|доод)$/.test(n.name)) {   // slides out whole to its own front, whatever is drawn on it
@@ -455,8 +479,9 @@ function skpMoves(scene, file, unzipSync) {
     }
     const two = mateOf(n, near);
     const mv = two ? (folded(n) === 'low' ? foldLow(n, two, pm) : foldUp(n, pm)) : find(n, m, /^(Хаалга|Шилэн хаалга)/.test(n.name) ? 3 : 0);
-    if (mv) { push(n, m, mv); return; }
-    n.children.forEach(c => walk(c, m, n.children));
+    if (mv) { push(n, m, mv, mv[0] === 1 ? 0 : undefined); if (mv[0] !== 1) return; }
+    const k = out.length + 1;   // parts of one item share it
+    n.children.forEach(c => walk(c, m, n.children, k));
   };
   scene.sceneHierarchy.children.forEach(c => walk(c, scene.sceneHierarchy.matrix || I, scene.sceneHierarchy.children));
   return out;
@@ -515,7 +540,8 @@ async function openSkp(file) {
     const size = new THREE.Box3().setFromObject(obj).getSize(new THREE.Vector3());
     if (Math.max(size.x, size.y, size.z) > 100) obj.scale.multiplyScalar(0.001);
     setModel(obj, file.name, 'skp');
-    if (!model.userData.moves.length) model.userData.moves = got.moves;   // not sent from SketchUp: from the file's own marks
+    // not sent from SketchUp: from the file's own marks. Hardware always comes from the file itself
+    const sent = model.userData.moves; model.userData.moves = linkPulls(sent.length ? [...sent, ...got.moves.filter(e => e[2] > 0)] : got.moves);
     saveRecent(nextDoors ? [file, nextDoorsFile] : [file], file.name);
   } catch (e) {
     console.error(e);
@@ -1001,6 +1027,7 @@ function partAt(cx, cy) {
   // first unbroken run of door/drawer-named groups (drawer front → whole drawer, glass → glass door).
   let sent = null;   // the outermost group with the door's box: every material and the handle move together
   for (let p = hit.object; p && p !== model; p = p.parent) if (sentMove(p)) sent = p;
+  for (let p = hit.object; !sent && p && p !== model; p = p.parent) if (/^Өлгүүр.·/.test(p.name)) p.traverse(c => { if (!sent && sentMove(c)) sent = c; });   // a rail that stays in place
   if (sent) return { o: sent, point: hit.point };
   if (model.userData.namedDoors) {
     const isPart = p => (p.userData.marksHere && isPanel(p)) || ((DOOR_RE.test(p.name || '') || DRAWER_RE.test(p.name || '')) && !p.isMesh);
@@ -1031,13 +1058,21 @@ function sentMove(o) {
       for (let i = 0; i < pos.count; i++) box.expandByPoint(v.fromBufferAttribute(pos, i).applyMatrix4(m4)); });
     if (!box.isEmpty()) {
       const c = box.getCenter(new THREE.Vector3()), s = box.getSize(new THREE.Vector3());
-      for (const [b, mv] of list) {
+      for (const [b, mv, link] of list) {
+        if (/^OG.хөдлөх/.test(o.name) ? !link : link && (mv[0] !== 1 || /^(OG|Өлгүүр)./.test(o.name))) continue;
         const e = suVec(b).distanceTo(c) + Math.hypot(b[3] / 1000 - s.x, b[5] / 1000 - s.y, b[4] / 1000 - s.z);
-        if (e < 0.02 && (!best || e < best.e)) best = { e, mv };
+        if (e < 0.02 && (!best || e < best.e)) best = { e, mv, link };
       }
     }
   }
+  o.userData.link = best && best.link;
   return (o.userData.move = best && best.mv);
+}
+// everything that moves with this part: a pull-out and its front, or both parts of a pull-down rail
+function linkedParts(o) {
+  if (!o.userData.link) return [o, foldMate(o)].filter(Boolean);
+  const all = model.userData.linked ||= (() => { const l = [], go = p => sentMove(p) ? l.push(p) : p.children.forEach(go); model.children.forEach(go); return l; })();
+  return [o, ...all.filter(p => p !== o && p.userData.link === o.userData.link)];
 }
 function doorInfo(o, P) {
   o.updateMatrixWorld(true); o.updateMatrix();
@@ -1213,8 +1248,8 @@ function toggleOpenAt(cx, cy) {
   const r = partAt(cx, cy); if (!r) return;
   const d = r.o.userData.door || (r.o.userData.door = doorInfo(r.o, r.point));
   if (!d) return;
-  const go = d.target ? 0 : 1, two = foldMate(r.o);
-  for (const q of two ? [d, two.userData.door || (two.userData.door = doorInfo(two, r.point))] : [d]) {
+  const go = d.target ? 0 : 1;
+  for (const q of linkedParts(r.o).map(p => p.userData.door || (p.userData.door = doorInfo(p, r.point)))) {
     q.from = q.t; q.target = go; q.start = performance.now();
     if (!activeDoors.includes(q)) activeDoors.push(q);
   }
@@ -1237,7 +1272,7 @@ $('openmode').onclick = e => {
   if (openMode && dimMode) $('dimmode').click();
   if (openMode && boxMode) $('boxmode').click();
   if (!openMode) highlight(null);
-  if (openMode && model && model.userData.moves.length) msg('✓ ' + model.userData.moves.length + ' хаалга, шургуулга SketchUp дээрх тэмдгийнхээ дагуу онгойно', 4000);
+  if (openMode && model && model.userData.moves.length) msg('✓ ' + new Set(model.userData.moves.map(e => e[2] || e)).size + ' хаалга, шургуулга, тоног SketchUp дээрх тэмдгийнхээ дагуу онгойно', 4000);
   if (openMode && model && model.userData.fromSkp && !model.userData.moves.length)
     msg('.skp файлд хаалганы онгойх тэмдэг ирдэггүй тул чиглэл нь таамаг. Зөв чиглэлээр харах бол SketchUp-ийн «Утсанд илгээх»-ээр (шинэ хувилбар) дахин илгээнэ үү.', 8000);
   else if (!openMode || !model?.userData.moves.length) msg(openMode ? 'Хаалга, шургуулга дээр дарахад нээгдэнэ · дахин дарахад хаагдана' : '', 2500);
@@ -2123,7 +2158,7 @@ trackVisit(); addEventListener('visibilitychange', trackVisit);
 </script>
 <script>
 // ---- app version: shown in the header; a note pops up once after each update ----
-const APP_VERSION = '1.52';
+const APP_VERSION = '1.53';
 document.getElementById('ver').textContent = 'Шинэчлэл ' + APP_VERSION;
 try {
   const prev = localStorage.getItem('appVersion');
